@@ -1067,6 +1067,57 @@ export default function App() {
                     <div className="prose-ag text-sm text-neutral-800">
                       <ReactMarkdown remarkPlugins={[remarkGfm]}>{m.content}</ReactMarkdown>
                     </div>
+                    {(m.savedProject || m.tools?.some((t) => t.name?.startsWith('rea__'))) && (() => {
+                      const folder = m.savedProject?.folder || (/muse/i.test(m.content || '') ? 'muse-clone' : '');
+                      const hasPreview = Boolean(m.savedProject?.hasIndexHtml || folder === 'muse-clone');
+                      return (
+                        <div className="mt-3 p-3.5 rounded-xl border border-indigo-200 bg-indigo-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="space-y-0.5 min-w-0">
+                            <div className="text-xs font-semibold text-neutral-900 flex items-center gap-1.5">
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                              {folder
+                                ? `Saved locally in workspace/${folder}`
+                                : 'REA inspection complete'}
+                            </div>
+                            <div className="text-[11px] text-neutral-600">
+                              Ready to build the full app from your saved REA findings?
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setFilesOpen(true)}
+                              className="px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white hover:bg-neutral-50 text-xs font-medium text-neutral-700"
+                            >
+                              View Files
+                            </button>
+                            {hasPreview && folder && (
+                              <a
+                                href={`http://127.0.0.1:3456/preview/${encodeURIComponent(folder)}/index.html`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white hover:bg-neutral-50 text-xs font-medium text-neutral-700"
+                              >
+                                Preview
+                              </a>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setInput(
+                                  folder
+                                    ? `Build the full app in workspace/${folder}-app using the concrete REA findings already saved in workspace/${folder} (do NOT re-inspect the live browser). Create a clean, working multi-view React app with the main landing view, /thread chat, /goals, and /library.`
+                                    : 'Build a clean working app in workspace/rea-app based on the REA findings above (do NOT re-inspect the live browser).'
+                                )
+                              }
+                              className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-xs font-medium text-white"
+                            >
+                              Build Full App
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
                     <div className="flex items-center gap-3 text-[11px] text-neutral-400 pt-1">
                       <span>{m.model?.split('/').pop()}</span>
                       {m.costUsd !== undefined && (

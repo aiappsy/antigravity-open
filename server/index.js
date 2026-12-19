@@ -1114,6 +1114,7 @@ app.post('/api/chat', async (req, res) => {
     }
 
     const costUsd = estimateCostUsd(activeModel, totalPrompt, totalCompletion);
+    const savedProject = saveReaArtifactsFromReply(workspaceRoot, conv.title, finalReply, toolSteps);
 
     const latestStore = readStore();
     const targetConv = latestStore.conversations.find((c) => c.id === conv.id);
@@ -1123,6 +1124,7 @@ app.post('/api/chat', async (req, res) => {
         role: 'assistant',
         content: finalReply,
         tools: toolSteps,
+        savedProject: savedProject || undefined,
         model: activeModel,
         tokens: { prompt: totalPrompt, completion: totalCompletion },
         costUsd,
@@ -1164,6 +1166,7 @@ app.post('/api/chat', async (req, res) => {
       tokens: { prompt: totalPrompt, completion: totalCompletion },
       costUsd,
       totalCostUsd: latestStore.usage.totalCostUsd,
+      savedProject,
     });
   } catch (err) {
     sendEvent('error', { message: err.message });
@@ -1475,6 +1478,47 @@ process.on('exit', () => {
   reaManager.disconnect().catch(() => {});
 });
 
+function saveReaArtifactsFromReply(workspaceRoot, convTitle, finalReply, toolSteps) {
+  const usedRea = toolSteps.some((t) => reaManager.isReaTool(t.name));
+  if (!usedRea || !finalReply || !finalReply.trim()) return null;
+
+  const slugBase = String(convTitle || 'rea-app')
+    .toLowerCase()
+    .replace(/https?:\/\//g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  let folderName = 'rea-project';
+  if (/muse/i.test(finalReply) || /muse/i.test(convTitle || '')) {
+    folderName = 'muse-clone';
+  } else if (slugBase) {
+    folderName = `${slugBase.slice(0, 28)}-clone`;
+  }
+
+  const targetDir = safeResolve(workspaceRoot, folderName);
+  fs.mkdirSync(targetDir, { recursive: true });
+  const savedFiles = [];
+
+  // Always save the concrete evidence report locally
+  fs.writeFileSync(path.join(targetDir, 'REA_ANALYSIS.md'), finalReply, 'utf8');
+  savedFiles.push('REA_ANALYSIS.md');
+
+  // Auto-extract the first substantial HTML block as index.html so it's immediately previewable
+  const htmlMatch = finalReply.match(/```html\s*([\s\S]*?)```/i);
+  let hasIndexHtml = fs.existsSync(path.join(targetDir, 'index.html'));
+  if (htmlMatch && htmlMatch[1] && htmlMatch[1].trim().length > 100) {
+    fs.writeFileSync(path.join(targetDir, 'index.html'), htmlMatch[1].trim(), 'utf8');
+    savedFiles.push('index.html');
+    hasIndexHtml = true;
+  }
+
+  return {
+    folder: folderName,
+    path: targetDir,
+    files: savedFiles,
+    hasIndexHtml,
+  };
+}
+
 // ---------- Workspace Files Explorer (Sandboxed to active project) ----------
 function collectFilesRecursive(root, dir, depth = 0, out = []) {
   if (depth > 12 || out.length >= 500) return out;
@@ -1545,6 +1589,27 @@ app.post('/api/workspace/open', (req, res) => {
     res.json({ ok: true, path: target });
   } catch (err) {
     res.status(403).json({ error: err.message });
+  }
+});
+
+// ---------- Live Preview for Saved Workspace Apps ----------
+app.get('/preview/:folder', (req, res) => {
+  res.redirect(`/preview/${encodeURIComponent(req.params.folder)}/index.html`);
+});
+
+app.get('/preview/:folder/*', (req, res) => {
+  const store = readStore();
+  const project = store.projects.find((p) => p.id === req.query.projectId) || store.projects[0];
+  const root = project?.path || store.settings.workspacePath || DEFAULT_WORKSPACE;
+  const rel = path.join(req.params.folder, req.params[0] || 'index.html');
+  try {
+    const target = safeResolve(root, rel);
+    if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) {
+      return res.status(404).send('Preview file not found');
+    }
+    res.sendFile(target);
+  } catch (err) {
+    res.status(403).send(err.message);
   }
 });
 
