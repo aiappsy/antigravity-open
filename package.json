@@ -4,6 +4,9 @@
   "description": "Antigravity-inspired UI on top of OpenHands with full OpenRouter BYOK support",
   "main": "electron/main.js",
   "private": true,
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "dev": "concurrently \"npm run server\" \"npm run client\"",
     "start": "node server/index.js",
@@ -16,9 +19,7 @@
   },
   "dependencies": {
     "concurrently": "^9.1.2",
-    "cors": "^2.8.5",
-    "express": "^4.21.2",
-    "http-proxy-middleware": "^3.0.3"
+    "express": "^4.21.2"
   },
   "devDependencies": {
     "electron": "^45.6.0"

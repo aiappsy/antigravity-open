@@ -1,5 +1,4 @@
 const express = require('express');
-const cors = require('cors');
 const fs = require('fs');
 const path = require('path');
 const { exec } = require('child_process');
@@ -7,7 +6,35 @@ const { exec } = require('child_process');
 const app = express();
 const PORT = process.env.PORT || 3456;
 
-app.use(cors());
+// SECURITY: this server can read/write files and run shell commands on the host,
+// so it must only ever be reachable from this machine, by our own UI.
+//  - It binds to 127.0.0.1 only (see startServer).
+//  - Requests whose Origin is not localhost/127.0.0.1 are rejected outright.
+//    Merely omitting CORS headers is not enough: the browser would still SEND a
+//    cross-site "simple" POST, and the server would act on it.
+//  - Requests whose Host header is not a loopback name are rejected, which
+//    defeats DNS-rebinding attacks (evil.example resolving to 127.0.0.1).
+const LOCAL_ORIGIN_RE = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
+const LOCAL_HOST_RE = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
+
+app.use((req, res, next) => {
+  const host = req.headers.host;
+  if (host && !LOCAL_HOST_RE.test(host)) {
+    return res.status(403).json({ error: 'Forbudt: ugyldig Host-header.' });
+  }
+  const origin = req.headers.origin;
+  if (origin) {
+    if (!LOCAL_ORIGIN_RE.test(origin)) {
+      return res.status(403).json({ error: 'Forbudt: ukjent origin.' });
+    }
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  }
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
 app.use(express.json({ limit: '10mb' }));
 
 // ---------- Local JSON Store ----------
@@ -24,7 +51,7 @@ const DEFAULT_STORE = {
     openHandsUrl: 'http://localhost:3000',
     engine: 'openhands', // 'openhands' | 'openrouter'
     defaultModel: 'anthropic/claude-3.7-sonnet',
-    approvalMode: 'turbo', // 'turbo' | 'ask'
+    approvalMode: 'ask', // 'turbo' | 'ask' (new installs start safe; users can opt into Turbo)
     workspacePath: DEFAULT_WORKSPACE,
     nokRate: 10.8,
   },
@@ -53,7 +80,7 @@ const DEFAULT_STORE = {
 function readStore() {
   try {
     if (!fs.existsSync(STORE_PATH)) {
-      fs.writeFileSync(STORE_PATH, JSON.stringify(DEFAULT_STORE, null, 2));
+      writeStore(DEFAULT_STORE);
       return structuredClone(DEFAULT_STORE);
     }
     const raw = JSON.parse(fs.readFileSync(STORE_PATH, 'utf8'));
@@ -71,13 +98,35 @@ function readStore() {
       customizations: { ...DEFAULT_STORE.customizations, ...(raw.customizations || {}) },
       usage: { ...DEFAULT_STORE.usage, ...(raw.usage || {}) },
     };
-  } catch {
+  } catch (err) {
+    // Never silently discard a store we could not parse: the next writeStore()
+    // would overwrite it with defaults and wipe all conversations, usage and
+    // settings. Move it aside so it can be recovered by hand.
+    if (err instanceof SyntaxError) {
+      try {
+        const quarantined = `${STORE_PATH}.corrupt-${Date.now()}`;
+        fs.renameSync(STORE_PATH, quarantined);
+        console.error(`store.json is not valid JSON (${err.message}). Moved to ${quarantined}; starting from defaults.`);
+      } catch (moveErr) {
+        console.error('store.json is corrupt and could not be quarantined:', moveErr);
+      }
+    } else {
+      console.error('readStore failed:', err);
+    }
     return structuredClone(DEFAULT_STORE);
   }
 }
 
+// Synchronous on purpose: the 20+ callers read the store again right after
+// writing, so the write must be finished when this function returns. Node runs
+// this on one thread, so writes cannot interleave; write-to-temp + rename makes
+// each write atomic, so a crash can never leave a half-written store.json.
+// The file holds the OpenRouter API key in plain text, hence mode 0600
+// (no effect on Windows, where it is ignored).
 function writeStore(data) {
-  fs.writeFileSync(STORE_PATH, JSON.stringify(data, null, 2));
+  const tmpPath = `${STORE_PATH}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), { mode: 0o600 });
+  fs.renameSync(tmpPath, STORE_PATH);
 }
 
 // ---------- Curated OpenRouter Models (with fallback pricing $/1M tokens) ----------
@@ -564,7 +613,7 @@ app.get('/api/openhands/health', async (req, res) => {
 app.post('/api/openhands/conversations', async (req, res) => {
   const store = readStore();
   const baseUrl = (store.settings.openHandsUrl || 'http://localhost:3000').replace(/\/$/, '');
-  const { initialMessage, model } = req.body || {};
+  const { initialMessage, model, projectId } = req.body || {};
 
   try {
     // Ensure OpenHands has current model & API key
@@ -594,7 +643,32 @@ app.post('/api/openhands/conversations', async (req, res) => {
     if (!r.ok) {
       return res.status(r.status).json({ error: data.detail || data.message || 'OpenHands feilet ved oppstart av samtale' });
     }
-    res.json(data);
+
+    // Persist a local conversation that remembers the OpenHands session id.
+    // Without this, every message (including follow-ups) started a brand new
+    // OpenHands session and nothing survived a page reload.
+    const ohId = data.conversation_id || data.id;
+    let localConversationId = null;
+    if (ohId) {
+      const fresh = readStore();
+      const project = fresh.projects.find((p) => p.id === projectId) || fresh.projects[0];
+      const now = Date.now();
+      const conv = {
+        id: `conv_${now}`,
+        projectId: project?.id || 'default-workspace',
+        title: (initialMessage || 'Ny samtale').slice(0, 48),
+        model: model || fresh.settings.defaultModel,
+        engine: 'openhands',
+        openHandsId: String(ohId),
+        messages: [{ id: `msg_${now}`, role: 'user', content: initialMessage || '', timestamp: now }],
+        costUsd: 0,
+        updatedAt: now,
+      };
+      fresh.conversations.unshift(conv);
+      writeStore(fresh);
+      localConversationId = conv.id;
+    }
+    res.json({ ...data, localConversationId });
   } catch (err) {
     res.status(503).json({ error: `Kunne ikke koble til OpenHands (${baseUrl}): ${err.message}` });
   }
@@ -634,10 +708,57 @@ app.post('/api/openhands/conversations/:ohId/message', async (req, res) => {
       signal: AbortSignal.timeout(10000),
     });
     const data = await r.json().catch(() => ({}));
+    if (r.ok && typeof message === 'string') {
+      const fresh = readStore();
+      const conv = fresh.conversations.find((c) => c.openHandsId === ohId);
+      if (conv) {
+        const now = Date.now();
+        conv.messages.push({ id: `msg_${now}`, role: 'user', content: message, timestamp: now });
+        conv.updatedAt = now;
+        writeStore(fresh);
+      }
+    }
     res.status(r.status).json(data);
   } catch (err) {
     res.status(503).json({ error: err.message });
   }
+});
+
+// Store the agent's final reply for an OpenHands turn on the local conversation.
+app.post('/api/openhands/conversations/:ohId/commit', (req, res) => {
+  const { ohId } = req.params;
+  const { content, tools, model } = req.body || {};
+  const store = readStore();
+  const conv = store.conversations.find((c) => c.openHandsId === ohId);
+  if (!conv) {
+    return res.status(404).json({ error: 'Fant ingen lokal samtale for denne OpenHands-økten.' });
+  }
+  const now = Date.now();
+  conv.messages.push({
+    id: `msg_${now}_a`,
+    role: 'assistant',
+    content: typeof content === 'string' ? content.slice(0, 200000) : '',
+    tools: Array.isArray(tools) ? tools.slice(0, 200) : [],
+    model: typeof model === 'string' ? model : `openhands/${conv.model}`,
+    timestamp: now,
+  });
+  conv.updatedAt = now;
+  writeStore(store);
+
+  // Keep the Antigravity-readable Markdown snapshot in sync, as /api/chat does.
+  try {
+    const md = [
+      `# ${conv.title}`,
+      `- **ID:** ${conv.id}`,
+      `- **Model:** ${conv.model}`,
+      `- **Updated:** ${new Date(conv.updatedAt).toISOString()}`,
+      '',
+      ...conv.messages.map((m) => `### ${m.role === 'user' ? 'User' : 'Assistant'}\n\n${m.content}\n`),
+    ].join('\n');
+    fs.writeFileSync(path.join(SHARED_KB_DIR, `${conv.id}.md`), md, 'utf8');
+  } catch {}
+
+  res.json({ ok: true });
 });
 
 // ---------- Local Workspace Tools (for Direct OpenRouter Agent Mode) ----------
@@ -700,10 +821,13 @@ const AGENT_TOOLS = [
   },
 ];
 
+// path.relative() is boundary-aware (so /work does not admit /work-evil) and is
+// case-insensitive on Windows, unlike the old resolved.startsWith(root) check.
 function safeResolve(workspaceRoot, relativePath = '') {
-  const resolved = path.resolve(workspaceRoot, relativePath);
-  const normRoot = path.resolve(workspaceRoot);
-  if (!resolved.startsWith(normRoot)) {
+  const root = path.resolve(workspaceRoot);
+  const resolved = path.resolve(root, relativePath);
+  const rel = path.relative(root, resolved);
+  if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
     throw new Error('Tilgang nektet: filen ligger utenfor aktivt arbeidsområde.');
   }
   return resolved;
@@ -731,7 +855,12 @@ async function executeLocalTool(name, args, workspaceRoot) {
     return new Promise((resolve) => {
       exec(
         args.command,
-        { cwd: workspaceRoot, shell: 'powershell.exe', timeout: 20000, maxBuffer: 1024 * 1024 },
+        {
+          cwd: workspaceRoot,
+          shell: process.platform === 'win32' ? 'powershell.exe' : '/bin/bash',
+          timeout: 20000,
+          maxBuffer: 1024 * 1024,
+        },
         (err, stdout, stderr) => {
           const out = `${stdout || ''}${stderr ? `\nSTDERR:\n${stderr}` : ''}`.trim();
           resolve(err ? `Feil (exit ${err.code}):\n${out || err.message}` : out || '(Fullført uten utskrift)');
@@ -752,6 +881,39 @@ function estimateCostUsd(modelId, promptTokens, completionTokens) {
 }
 
 // ---------- Direct OpenRouter Agent Chat (SSE Streaming) ----------
+// ---------- Approval gate for run_command ("Ask" mode) ----------
+// In "ask" mode the tool loop pauses until the UI answers via POST /api/approvals/:id.
+// Fails closed: unknown id -> 404, no answer within the timeout -> denied, and
+// a dropped client connection -> denied.
+const APPROVAL_TIMEOUT_MS = 120_000;
+const pendingApprovals = new Map(); // id -> { resolve, timer }
+
+function requestApproval(sendEvent, toolName, args, onRegister) {
+  return new Promise((resolve) => {
+    const id = `appr_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    const settle = (approved) => {
+      const entry = pendingApprovals.get(id);
+      if (!entry) return;
+      clearTimeout(entry.timer);
+      pendingApprovals.delete(id);
+      resolve(approved);
+    };
+    const timer = setTimeout(() => settle(false), APPROVAL_TIMEOUT_MS);
+    pendingApprovals.set(id, { resolve: settle, timer });
+    if (onRegister) onRegister(id);
+    sendEvent('approval_request', { id, name: toolName, args });
+  });
+}
+
+app.post('/api/approvals/:id', (req, res) => {
+  const entry = pendingApprovals.get(req.params.id);
+  if (!entry) {
+    return res.status(404).json({ error: 'Ukjent eller utløpt godkjenning.' });
+  }
+  entry.resolve(req.body?.approved === true);
+  res.json({ ok: true });
+});
+
 app.post('/api/chat', async (req, res) => {
   const store = readStore();
   const { conversationId, projectId, message, model } = req.body || {};
@@ -798,6 +960,13 @@ app.post('/api/chat', async (req, res) => {
     res.write(`data: ${JSON.stringify({ type, ...payload })}\n\n`);
   };
 
+  // If the client disconnects mid-request, deny anything still awaiting approval
+  // so no command runs for a user who is no longer there.
+  const myApprovals = new Set();
+  res.on('close', () => {
+    for (const id of myApprovals) pendingApprovals.get(id)?.resolve(false);
+  });
+
   sendEvent('conversation', { conversationId: conv.id, title: conv.title });
 
   const llmMessages = [
@@ -830,6 +999,7 @@ app.post('/api/chat', async (req, res) => {
           tools: AGENT_TOOLS,
           tool_choice: 'auto',
         }),
+        signal: AbortSignal.timeout(120_000),
       });
 
       const data = await response.json();
@@ -856,7 +1026,15 @@ app.post('/api/chat', async (req, res) => {
             parsedArgs = {};
           }
           sendEvent('tool_start', { id: tc.id, name: fnName, args: parsedArgs });
-          const result = await executeLocalTool(fnName, parsedArgs, workspaceRoot);
+          let result;
+          if (fnName === 'run_command' && store.settings.approvalMode === 'ask') {
+            const approved = await requestApproval(sendEvent, fnName, parsedArgs, (id) => myApprovals.add(id));
+            result = approved
+              ? await executeLocalTool(fnName, parsedArgs, workspaceRoot)
+              : 'Kommandoen ble ikke godkjent av brukeren (avvist eller tidsavbrudd). Ikke prøv å kjøre den på nytt uten å spørre.';
+          } else {
+            result = await executeLocalTool(fnName, parsedArgs, workspaceRoot);
+          }
           const stepRecord = { id: tc.id, name: fnName, args: parsedArgs, result };
           toolSteps.push(stepRecord);
           sendEvent('tool_done', stepRecord);
@@ -1182,7 +1360,7 @@ if (fs.existsSync(path.join(CLIENT_DIST, 'index.html'))) {
 
 function startServer(port = PORT) {
   return new Promise((resolve) => {
-    const srv = app.listen(port, () => {
+    const srv = app.listen(port, '127.0.0.1', () => {
       console.log(`Antigravity Open server running on http://localhost:${port}`);
       resolve(srv);
     });

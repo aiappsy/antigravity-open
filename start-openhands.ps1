@@ -29,6 +29,15 @@ if (-not (Test-Path $Workspace)) {
     New-Item -ItemType Directory -Path $Workspace -Force | Out-Null
 }
 $StateDir = Join-Path $env:USERPROFILE ".openhands"
+
+# IMPORTANT: keep both images on the same release line and do NOT bump these to
+# ":latest" without porting server/index.js first. The bridge talks to the V0
+# REST API (/api/conversations with initial_user_msg), which upstream deprecated
+# in 1.0.0 and scheduled for removal on 2026-04-01. With "--pull=missing", a
+# machine that already has an old image cached keeps working, while a fresh
+# install would silently pull a newer image and fail with 404s.
+$OpenHandsImage = "docker.all-hands.dev/all-hands-ai/openhands:0.30"
+$RuntimeImage   = "docker.all-hands.dev/all-hands-ai/runtime:0.30-nikolaik"
 if (-not (Test-Path $StateDir)) {
     New-Item -ItemType Directory -Path $StateDir -Force | Out-Null
 }
@@ -44,7 +53,7 @@ Write-Host "Starter OpenHands-containeren..." -ForegroundColor Green
 
 docker run -d --rm `
   --pull=missing `
-  -e SANDBOX_RUNTIME_CONTAINER_IMAGE=docker.all-hands.dev/all-hands-ai/runtime:0.30-nikolaik `
+  -e SANDBOX_RUNTIME_CONTAINER_IMAGE=$RuntimeImage `
   -e LLM_MODEL="$Model" `
   -e LOG_ALL_EVENTS=true `
   -e WORKSPACE_BASE="$Workspace" `
@@ -54,7 +63,7 @@ docker run -d --rm `
   -p "${Port}:3000" `
   --add-host host.docker.internal:host-gateway `
   --name openhands-app `
-  docker.all-hands.dev/all-hands-ai/openhands:latest
+  $OpenHandsImage
 
 Write-Host ""
 Write-Host "OpenHands startet i bakgrunnen!" -ForegroundColor Green

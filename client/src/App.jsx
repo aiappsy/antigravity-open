@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { maxEventId, summarizeEvents } from './lib/openhandsEvents.js';
 import {
   Plus,
   SlidersHorizontal,
@@ -103,7 +104,7 @@ export default function App() {
   const [activeProjectId, setActiveProjectId] = useState('default-workspace');
   const [selectedModel, setSelectedModel] = useState('deepseek/deepseek-chat-v3-0324');
   const [engine, setEngine] = useState('openrouter'); // 'openhands' | 'openrouter'
-  const [approvalMode, setApprovalMode] = useState('turbo');
+  const [approvalMode, setApprovalMode] = useState('ask');
 
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
@@ -306,7 +307,7 @@ export default function App() {
       setModelsUpdatedAt(modelsRes.modelsUpdatedAt || null);
       setSelectedModel(stateRes.settings?.defaultModel || 'deepseek/deepseek-chat-v3-0324');
       setEngine(stateRes.settings?.engine || 'openrouter');
-      setApprovalMode(stateRes.settings?.approvalMode || 'turbo');
+      setApprovalMode(stateRes.settings?.approvalMode || 'ask');
       setOhUrlInput(stateRes.settings?.openHandsUrl || 'http://localhost:3000');
       setGlobalRulesInput(stateRes.customizations?.globalRules || '');
       if (stateRes.projects?.[0] && !activeProjectId) {
@@ -441,18 +442,30 @@ export default function App() {
     setSending(true);
 
     if (engine === 'openhands') {
+      const ohModel = `openhands/${selectedModel}`;
+      let ohId = activeConv?.openHandsId;
+      let turn = { tools: [], text: '', finished: false };
+      let committed = false;
       try {
-        let ohId = activeConv?.openHandsId;
+        let afterId = -1;
         if (!ohId) {
           const res = await fetch('/api/openhands/conversations', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ initialMessage: text, model: selectedModel }),
+            body: JSON.stringify({ initialMessage: text, model: selectedModel, projectId: activeProjectId }),
           });
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || 'OpenHands svarte med feil');
           ohId = data.conversation_id || data.id;
+          // Remember the session: the server stored a local conversation that carries openHandsId.
+          if (data.localConversationId) setActiveConvId(data.localConversationId);
         } else {
+          // The events endpoint returns the whole history, so note where it ends now;
+          // otherwise the previous turn's "finished" event would end this turn instantly.
+          afterId = await fetch(`/api/openhands/conversations/${ohId}/events`)
+            .then((r) => r.json())
+            .then(maxEventId)
+            .catch(() => -1);
           const res = await fetch(`/api/openhands/conversations/${ohId}/message`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -464,56 +477,46 @@ export default function App() {
           }
         }
 
-        setStreamingMsg({
-          role: 'assistant',
-          userPreview: text,
-          content: '',
-          tools: [],
-          model: `openhands/${selectedModel}`,
-        });
+        setStreamingMsg({ role: 'assistant', userPreview: text, content: '', tools: [], model: ohModel });
 
-        // Poll OpenHands event stream until agent finishes or times out
-        for (let poll = 0; poll < 90; poll++) {
+        // Poll OpenHands event stream until agent finishes or times out (90 x 2 s = 3 min)
+        for (let poll = 0; poll < 90 && !turn.finished; poll++) {
           await new Promise((r) => setTimeout(r, 2000));
           const evRes = await fetch(`/api/openhands/conversations/${ohId}/events`).then((r) =>
             r.json()
           );
-          const events = evRes.events || evRes.items || (Array.isArray(evRes) ? evRes : []);
-          const tools = [];
-          let latestText = '';
-          let finished = false;
+          turn = summarizeEvents(evRes, afterId);
+          setStreamingMsg({ role: 'assistant', userPreview: text, content: turn.text, tools: turn.tools, model: ohModel });
+        }
 
-          for (const ev of events) {
-            if (ev.action && ev.action !== 'message') {
-              tools.push({
-                id: String(ev.id || tools.length),
-                name: ev.action,
-                args: ev.args || {},
-                result: ev.content || ev.message || '',
-                status: 'done',
-              });
-            }
-            if (ev.source === 'agent' && (ev.message || ev.args?.content)) {
-              latestText = ev.args?.content || ev.message;
-            }
-            if (ev.action === 'finish' || ev.extras?.agent_state === 'awaiting_user_input') {
-              finished = true;
-            }
-          }
-
-          setStreamingMsg({
-            role: 'assistant',
-            userPreview: text,
-            content: latestText,
-            tools,
-            model: `openhands/${selectedModel}`,
-          });
-
-          if (finished) break;
+        if (!turn.finished) {
+          setErrorBanner(
+            'OpenHands er ikke ferdig etter 3 minutter. Svaret under kan være ufullstendig. Send en ny melding for å fortsette samtalen.'
+          );
         }
       } catch (err) {
         setErrorBanner(err.message);
       } finally {
+        // Save whatever the agent produced so it survives reloads and shows in the sidebar.
+        if (ohId && (turn.text || turn.tools.length)) {
+          try {
+            const cr = await fetch(`/api/openhands/conversations/${ohId}/commit`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ content: turn.text, tools: turn.tools, model: ohModel }),
+            });
+            committed = cr.ok;
+            if (!cr.ok) setErrorBanner('Kunne ikke lagre OpenHands-svaret lokalt.');
+          } catch {
+            setErrorBanner('Kunne ikke lagre OpenHands-svaret lokalt.');
+          }
+        }
+        // Refresh only the conversation list (loadState() would also reset engine/model pickers).
+        try {
+          setAppState(await fetch('/api/state').then((r) => r.json()));
+        } catch {}
+        // Keep the live bubble if saving failed, so the reply is not lost from the screen.
+        if (committed || !(turn.text || turn.tools.length)) setStreamingMsg(null);
         setSending(false);
       }
       return;
@@ -562,6 +565,21 @@ export default function App() {
           const evt = JSON.parse(chunk.slice(6));
           if (evt.type === 'conversation') {
             setActiveConvId(evt.conversationId);
+          } else if (evt.type === 'approval_request') {
+            // SECURITY (pairs with the server patch): in "Ask" mode the server
+            // pauses run_command until this round-trip is answered. Minimal
+            // implementation with window.confirm; replace with an inline
+            // approval card in the planned App.jsx refactor.
+            const approved = window.confirm(
+              `Agenten vil kjøre en kommando (krever godkjenning i "Ask"-modus):\n\n${
+                evt.args?.command || JSON.stringify(evt.args || {})
+              }\n\nKjør den?`
+            );
+            fetch(`/api/approvals/${evt.id}`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ approved }),
+            }).catch(() => {});
           } else if (evt.type === 'tool_start') {
             setStreamingMsg((prev) => ({
               ...prev,
