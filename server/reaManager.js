@@ -130,7 +130,7 @@ class ReaManager {
     if (!category || category === 'all') return this.tools;
     const matcher = CATEGORY_MATCHERS[category];
     if (!matcher) return this.tools;
-    return this.tools.filter((t) => matcher.test(t.name) || matcher.test(t.description || ''));
+    return this.tools.filter((t) => matcher.test(t.name));
   }
 
   getCountsByCategory() {
