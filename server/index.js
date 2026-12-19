@@ -1592,6 +1592,39 @@ app.post('/api/workspace/open', (req, res) => {
   }
 });
 
+// ---------- Saved REA Projects (auto-shown on home screen) ----------
+app.get('/api/workspace/saved-apps', (req, res) => {
+  const store = readStore();
+  const project = store.projects.find((p) => p.id === req.query.projectId) || store.projects[0];
+  const root = project?.path || store.settings.workspacePath || DEFAULT_WORKSPACE;
+  if (!fs.existsSync(root)) return res.json({ apps: [] });
+  const apps = [];
+  for (const e of fs.readdirSync(root, { withFileTypes: true })) {
+    if (!e.isDirectory() || e.name === 'node_modules' || e.name === '.git') continue;
+    const dir = path.join(root, e.name);
+    const hasIndexHtml = fs.existsSync(path.join(dir, 'index.html'));
+    const hasAnalysis = fs.existsSync(path.join(dir, 'REA_ANALYSIS.md'));
+    const hasReadme = fs.existsSync(path.join(dir, 'README.md'));
+    if (hasIndexHtml || hasAnalysis || e.name.endsWith('-export') || e.name.endsWith('-clone')) {
+      let fileCount = 0;
+      try {
+        fileCount = collectFilesRecursive(dir, dir, 0, []).filter((f) => f.type === 'file').length;
+      } catch {}
+      apps.push({
+        folder: e.name,
+        hasIndexHtml,
+        hasAnalysis,
+        hasReadme,
+        fileCount,
+        previewUrl: hasIndexHtml
+          ? `http://127.0.0.1:3456/preview/${encodeURIComponent(e.name)}/index.html`
+          : null,
+      });
+    }
+  }
+  res.json({ apps });
+});
+
 // ---------- Live Preview for Saved Workspace Apps ----------
 app.get('/preview/:folder', (req, res) => {
   res.redirect(`/preview/${encodeURIComponent(req.params.folder)}/index.html`);

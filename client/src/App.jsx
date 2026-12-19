@@ -144,6 +144,16 @@ export default function App() {
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewUrl, setPreviewUrl] = useState('http://127.0.0.1:3456/preview/muse-clone/index.html');
   const [previewWidth, setPreviewWidth] = useState(500);
+  const [savedApps, setSavedApps] = useState([]);
+
+  const loadSavedApps = async (projId) => {
+    try {
+      const r = await fetch(
+        `/api/workspace/saved-apps?projectId=${encodeURIComponent(projId || activeProjectId || '')}`
+      ).then((res) => res.json());
+      setSavedApps(r.apps || []);
+    } catch {}
+  };
 
   const openInPreview = (url) => {
     setPreviewUrl(url);
@@ -458,6 +468,7 @@ export default function App() {
     loadState();
     checkOpenHands();
     loadReaStatus();
+    loadSavedApps();
     const interval = setInterval(checkOpenHands, 15000);
     return () => clearInterval(interval);
   }, []);
@@ -1059,32 +1070,121 @@ export default function App() {
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 max-w-2xl mx-auto text-left pt-2">
-                  {[
-                    {
-                      title: 'Utforsk arbeidsområdet',
-                      prompt: 'List opp filene i arbeidsområdet og oppsummer hva som ligger der.',
-                    },
-                    {
-                      title: 'Lag et lite skript',
-                      prompt: 'Lag en enkel Python-fil hello.py i arbeidsområdet og kjør den.',
-                    },
-                    {
-                      title: 'Sammenlign modeller',
-                      prompt: 'Hvilken modell i OpenRouter gir best kvalitet per krone til koding?',
-                    },
-                  ].map((card) => (
-                    <button
-                      key={card.title}
-                      onClick={() => setInput(card.prompt)}
-                      className="p-3.5 rounded-xl border border-neutral-200 hover:border-neutral-300 hover:bg-neutral-50/70 transition text-left"
-                    >
-                      <div className="text-xs font-semibold text-neutral-800 mb-1">
-                        {card.title}
-                      </div>
-                      <div className="text-xs text-neutral-500 line-clamp-2">{card.prompt}</div>
-                    </button>
-                  ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReaOpen(true);
+                      loadReaStatus();
+                    }}
+                    className="p-3.5 rounded-xl border border-indigo-200 bg-indigo-50/40 hover:bg-indigo-50 transition text-left"
+                  >
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-indigo-600 mb-1">
+                      Step 1 · Inspect
+                    </div>
+                    <div className="text-xs font-semibold text-neutral-900 mb-0.5">
+                      Reverse-Engineer with REA
+                    </div>
+                    <div className="text-[11px] text-neutral-600">
+                      Open a live site/app &amp; automatically save findings locally.
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openInPreview('http://127.0.0.1:3456/preview/muse-clone/index.html')}
+                    className="p-3.5 rounded-xl border border-neutral-200 bg-white hover:border-neutral-300 hover:bg-neutral-50 transition text-left"
+                  >
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-blue-600 mb-1">
+                      Step 2 · Preview
+                    </div>
+                    <div className="text-xs font-semibold text-neutral-900 mb-0.5">
+                      Open Right-Side Preview
+                    </div>
+                    <div className="text-[11px] text-neutral-600">
+                      See your saved clone live right beside this chat.
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setInput(
+                        'Build the full React app in workspace/muse-app using the saved findings in workspace/muse-clone and workspace/muse-export (do NOT re-inspect the live browser). Include /, /thread, /goals, and /library.'
+                      )
+                    }
+                    className="p-3.5 rounded-xl border border-neutral-200 bg-white hover:border-neutral-300 hover:bg-neutral-50 transition text-left"
+                  >
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-emerald-600 mb-1">
+                      Step 3 · Build
+                    </div>
+                    <div className="text-xs font-semibold text-neutral-900 mb-0.5">
+                      Build Full App
+                    </div>
+                    <div className="text-[11px] text-neutral-600">
+                      Turn saved REA findings into a working multi-view app.
+                    </div>
+                  </button>
                 </div>
+
+                {savedApps.length > 0 && (
+                  <div className="max-w-2xl mx-auto text-left pt-2 space-y-2">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400 px-1">
+                      Your Saved REA Projects
+                    </div>
+                    <div className="space-y-2">
+                      {savedApps.map((appItem) => (
+                        <div
+                          key={appItem.folder}
+                          className="p-3.5 rounded-xl border border-neutral-200 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 text-xs font-semibold text-neutral-900">
+                              <Folder className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                              <span>workspace/{appItem.folder}</span>
+                              <span className="text-[10px] font-normal text-neutral-400">
+                                {appItem.fileCount} files
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-neutral-500 mt-0.5">
+                              {appItem.hasIndexHtml
+                                ? 'Ready to preview live and expand into a full app'
+                                : 'Saved REA export ready to inspect or build from'}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setFilesOpen(true)}
+                              className="px-2.5 py-1.5 rounded-lg border border-neutral-200 hover:bg-neutral-50 text-xs font-medium text-neutral-700"
+                            >
+                              Files
+                            </button>
+                            {appItem.previewUrl && (
+                              <button
+                                type="button"
+                                onClick={() => openInPreview(appItem.previewUrl)}
+                                className="px-2.5 py-1.5 rounded-lg border border-neutral-200 hover:bg-neutral-50 text-xs font-medium text-neutral-800"
+                              >
+                                Preview
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setInput(
+                                  `Build the full app in workspace/${appItem.folder}-app using the saved files in workspace/${appItem.folder} (do NOT re-inspect the live browser).`
+                                )
+                              }
+                              className="px-3 py-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 text-xs font-medium text-white"
+                            >
+                              Build App →
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
