@@ -997,8 +997,9 @@ app.post('/api/chat', async (req, res) => {
   let finalReply = '';
 
   try {
-    // Up to 5 agentic tool loops
-    for (let step = 0; step < 5; step++) {
+    // Up to 12 agentic tool loops so multi-step REA workflows can complete
+    const MAX_AGENT_STEPS = 12;
+    for (let step = 0; step < MAX_AGENT_STEPS; step++) {
       const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST',
         headers: {
@@ -1062,10 +1063,14 @@ app.post('/api/chat', async (req, res) => {
           toolSteps.push(stepRecord);
           sendEvent('tool_done', stepRecord);
 
+          const rawResult = String(result ?? '');
           llmMessages.push({
             role: 'tool',
             tool_call_id: tc.id,
-            content: String(result),
+            content:
+              rawResult.length > 12000
+                ? `${rawResult.slice(0, 12000)}\n...[truncated ${rawResult.length - 12000} chars to save tokens]`
+                : rawResult,
           });
         }
         continue;
@@ -1074,6 +1079,38 @@ app.post('/api/chat', async (req, res) => {
       finalReply = choice.content || '';
       sendEvent('delta', { text: finalReply });
       break;
+    }
+
+    // Guarantee a written response even if the agent used all tool steps
+    if (!finalReply) {
+      llmMessages.push({
+        role: 'user',
+        content:
+          'You have reached the tool-call limit for this turn. Stop calling tools and write a clear, complete answer based on the concrete evidence you already collected above.',
+      });
+      const finalRes = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${store.settings.openRouterApiKey}`,
+          'Content-Type': 'application/json',
+          'HTTP-Referer': 'http://localhost:5173',
+          'X-Title': 'Antigravity Open',
+        },
+        body: JSON.stringify({
+          model: activeModel,
+          messages: llmMessages,
+        }),
+        signal: AbortSignal.timeout(120_000),
+      });
+      const finalData = await finalRes.json().catch(() => ({}));
+      if (finalData.usage) {
+        totalPrompt += finalData.usage.prompt_tokens || 0;
+        totalCompletion += finalData.usage.completion_tokens || 0;
+      }
+      finalReply =
+        finalData.choices?.[0]?.message?.content ||
+        'Agenten fullførte verktøykallene over, men rakk ikke å skrive et sammendrag. Be den oppsummere funnene for å få svaret.';
+      sendEvent('delta', { text: finalReply });
     }
 
     const costUsd = estimateCostUsd(activeModel, totalPrompt, totalCompletion);
