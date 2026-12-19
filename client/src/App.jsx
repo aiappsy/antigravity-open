@@ -3,6 +3,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { maxEventId, summarizeEvents } from './lib/openhandsEvents.js';
 import ReaModal from './components/ReaModal.jsx';
+import FilesModal from './components/FilesModal.jsx';
 import {
   Plus,
   SearchCode,
@@ -137,6 +138,7 @@ export default function App() {
   const [reaStatus, setReaStatus] = useState(null);
   const [reaLoading, setReaLoading] = useState(false);
   const [reaError, setReaError] = useState('');
+  const [filesOpen, setFilesOpen] = useState(false);
 
   // Settings form state
   const [apiKeyInput, setApiKeyInput] = useState('');
@@ -959,6 +961,16 @@ export default function App() {
                 OpenHands
               </button>
             </div>
+
+            {/* Workspace Files Button */}
+            <button
+              onClick={() => setFilesOpen(true)}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-neutral-200 hover:bg-neutral-50 text-xs text-neutral-700 transition"
+              title="Browse workspace & exported REA files"
+            >
+              <Folder className="w-3.5 h-3.5 text-blue-600" />
+              <span className="font-medium">Files</span>
+            </button>
 
             {/* Live Cost Pill */}
             <button
@@ -1967,6 +1979,11 @@ export default function App() {
           </div>
         </div>
       )}
+      <FilesModal
+        open={filesOpen}
+        onClose={() => setFilesOpen(false)}
+        projectId={activeProjectId}
+      />
       <ReaModal
         open={reaOpen}
         onClose={() => setReaOpen(false)}

@@ -1475,6 +1475,79 @@ process.on('exit', () => {
   reaManager.disconnect().catch(() => {});
 });
 
+// ---------- Workspace Files Explorer (Sandboxed to active project) ----------
+function collectFilesRecursive(root, dir, depth = 0, out = []) {
+  if (depth > 4 || out.length >= 300) return out;
+  let entries = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  entries.sort((a, b) => {
+    if (a.isDirectory() && !b.isDirectory()) return -1;
+    if (!a.isDirectory() && b.isDirectory()) return 1;
+    return a.name.localeCompare(b.name);
+  });
+  for (const e of entries) {
+    if (out.length >= 300) break;
+    if (e.name === 'node_modules' || e.name === '.git') continue;
+    const full = path.join(dir, e.name);
+    const rel = path.relative(root, full).replace(/\\/g, '/');
+    if (e.isDirectory()) {
+      out.push({ path: rel, name: e.name, type: 'dir', depth });
+      collectFilesRecursive(root, full, depth + 1, out);
+    } else {
+      let size = 0;
+      try {
+        size = fs.statSync(full).size;
+      } catch {}
+      out.push({ path: rel, name: e.name, type: 'file', size, depth });
+    }
+  }
+  return out;
+}
+
+app.get('/api/workspace/files', (req, res) => {
+  const store = readStore();
+  const project = store.projects.find((p) => p.id === req.query.projectId) || store.projects[0];
+  const root = project?.path || store.settings.workspacePath || DEFAULT_WORKSPACE;
+  if (!fs.existsSync(root)) return res.json({ root, files: [] });
+  const files = collectFilesRecursive(root, root, 0, []);
+  res.json({ root, projectName: project?.name || 'workspace', files });
+});
+
+app.get('/api/workspace/file', (req, res) => {
+  const store = readStore();
+  const project = store.projects.find((p) => p.id === req.query.projectId) || store.projects[0];
+  const root = project?.path || store.settings.workspacePath || DEFAULT_WORKSPACE;
+  try {
+    const target = safeResolve(root, String(req.query.relativePath || ''));
+    if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) {
+      return res.status(404).json({ error: 'File not found' });
+    }
+    const content = fs.readFileSync(target, 'utf8').slice(0, 60000);
+    res.json({ ok: true, relativePath: req.query.relativePath, content });
+  } catch (err) {
+    res.status(403).json({ error: err.message });
+  }
+});
+
+app.post('/api/workspace/open', (req, res) => {
+  const store = readStore();
+  const project = store.projects.find((p) => p.id === req.body?.projectId) || store.projects[0];
+  const root = project?.path || store.settings.workspacePath || DEFAULT_WORKSPACE;
+  try {
+    const target = req.body?.subpath ? safeResolve(root, String(req.body.subpath)) : root;
+    if (process.platform === 'win32') {
+      exec(`explorer.exe "${target}"`);
+    }
+    res.json({ ok: true, path: target });
+  } catch (err) {
+    res.status(403).json({ error: err.message });
+  }
+});
+
 // ---------- Production Static Frontend ----------
 const CLIENT_DIST = path.join(__dirname, '..', 'client', 'dist');
 if (fs.existsSync(path.join(CLIENT_DIST, 'index.html'))) {
