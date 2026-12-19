@@ -1477,7 +1477,7 @@ process.on('exit', () => {
 
 // ---------- Workspace Files Explorer (Sandboxed to active project) ----------
 function collectFilesRecursive(root, dir, depth = 0, out = []) {
-  if (depth > 4 || out.length >= 300) return out;
+  if (depth > 12 || out.length >= 500) return out;
   let entries = [];
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true });
