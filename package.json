@@ -1,0 +1,26 @@
+{
+  "name": "antigravity-openhands",
+  "version": "1.0.0",
+  "description": "Antigravity-inspired UI on top of OpenHands with full OpenRouter BYOK support",
+  "main": "electron/main.js",
+  "private": true,
+  "scripts": {
+    "dev": "concurrently \"npm run server\" \"npm run client\"",
+    "start": "node server/index.js",
+    "electron": "electron .",
+    "desktop": "npm run build && electron .",
+    "server": "node server/index.js",
+    "client": "npm --prefix client run dev",
+    "build": "npm --prefix client run build",
+    "start:openhands": "powershell -ExecutionPolicy Bypass -File ./start-openhands.ps1"
+  },
+  "dependencies": {
+    "concurrently": "^9.1.2",
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "http-proxy-middleware": "^3.0.3"
+  },
+  "devDependencies": {
+    "electron": "^45.6.0"
+  }
+}

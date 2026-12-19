@@ -1,0 +1,9 @@
+node_modules/
+client/node_modules/
+client/dist/
+data/
+shared-knowledge/
+workspace/
+.env
+.env.local
+*.log
