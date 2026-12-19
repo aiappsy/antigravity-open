@@ -4,9 +4,11 @@ import remarkGfm from 'remark-gfm';
 import { maxEventId, summarizeEvents } from './lib/openhandsEvents.js';
 import ReaModal from './components/ReaModal.jsx';
 import FilesModal from './components/FilesModal.jsx';
+import PreviewPane from './components/PreviewPane.jsx';
 import {
   Plus,
   SearchCode,
+  PanelRight,
   SlidersHorizontal,
   Folder,
   Settings,
@@ -139,6 +141,30 @@ export default function App() {
   const [reaLoading, setReaLoading] = useState(false);
   const [reaError, setReaError] = useState('');
   const [filesOpen, setFilesOpen] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewUrl, setPreviewUrl] = useState('http://127.0.0.1:3456/preview/muse-clone/index.html');
+  const [previewWidth, setPreviewWidth] = useState(500);
+
+  const openInPreview = (url) => {
+    setPreviewUrl(url);
+    setPreviewOpen(true);
+  };
+
+  const startPreviewResize = (e) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = previewWidth;
+    const onMove = (moveEvent) => {
+      const next = Math.min(Math.max(startWidth + (startX - moveEvent.clientX), 320), Math.floor(window.innerWidth * 0.65));
+      setPreviewWidth(next);
+    };
+    const onUp = () => {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+    };
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+  };
 
   // Settings form state
   const [apiKeyInput, setApiKeyInput] = useState('');
@@ -975,13 +1001,26 @@ export default function App() {
             {/* Live Cost Pill */}
             <button
               onClick={() => setUsageOpen(true)}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-neutral-200 hover:bg-neutral-50 text-xs text-neutral-700 transition"
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-neutral-200 hover:bg-neutral-50 text-xs text-neutral-700 transition whitespace-nowrap shrink-0"
               title="Se detaljert forbruk og pris"
             >
               <Activity className="w-3.5 h-3.5 text-emerald-600" />
               <span className="font-medium">
                 {formatNok(appState?.usage?.totalCostUsd || 0, nokRate)}
               </span>
+            </button>
+
+            {/* Right-Side Preview Pane Toggle */}
+            <button
+              onClick={() => setPreviewOpen((v) => !v)}
+              className={`p-1.5 rounded-lg border transition shrink-0 ${
+                previewOpen
+                  ? 'bg-neutral-900 text-white border-neutral-900'
+                  : 'border-neutral-200 text-neutral-600 hover:bg-neutral-50'
+              }`}
+              title={previewOpen ? 'Hide preview pane' : 'Open right-side preview pane'}
+            >
+              <PanelRight className="w-4 h-4" />
             </button>
           </div>
         </header>
@@ -1092,14 +1131,17 @@ export default function App() {
                               View Files
                             </button>
                             {hasPreview && folder && (
-                              <a
-                                href={`http://127.0.0.1:3456/preview/${encodeURIComponent(folder)}/index.html`}
-                                target="_blank"
-                                rel="noreferrer"
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openInPreview(
+                                    `http://127.0.0.1:3456/preview/${encodeURIComponent(folder)}/index.html`
+                                  )
+                                }
                                 className="px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white hover:bg-neutral-50 text-xs font-medium text-neutral-700"
                               >
                                 Preview
-                              </a>
+                              </button>
                             )}
                             <button
                               type="button"
@@ -1354,6 +1396,22 @@ export default function App() {
           </div>
         </div>
       </main>
+
+      {/* ---------- RESIZABLE RIGHT-SIDE PREVIEW PANE ---------- */}
+      {previewOpen && (
+        <div
+          onMouseDown={startPreviewResize}
+          className="w-1 cursor-col-resize hover:bg-blue-400/60 transition shrink-0 bg-transparent"
+          title="Drag to resize preview pane"
+        />
+      )}
+      <PreviewPane
+        open={previewOpen}
+        url={previewUrl}
+        onUrlChange={setPreviewUrl}
+        onClose={() => setPreviewOpen(false)}
+        width={previewWidth}
+      />
 
       {/* ---------- SETTINGS MODAL ---------- */}
       {settingsOpen && (
