@@ -2,6 +2,9 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const { exec } = require('child_process');
+const { ReaManager } = require('./reaManager');
+
+const reaManager = new ReaManager();
 
 const app = express();
 const PORT = process.env.PORT || 3456;
@@ -969,10 +972,19 @@ app.post('/api/chat', async (req, res) => {
 
   sendEvent('conversation', { conversationId: conv.id, title: conv.title });
 
+  const reaActive = reaManager.connected && store.settings.reaEnabled !== false;
+  const reaSkillSuffix =
+    reaActive && store.settings.reaSkillEnabled !== false
+      ? reaManager.getSkillPrompt(store.settings.reaPath)
+      : '';
+  const activeTools = reaActive
+    ? [...AGENT_TOOLS, ...reaManager.getOpenAiToolDefinitions()]
+    : AGENT_TOOLS;
+
   const llmMessages = [
     {
       role: 'system',
-      content: `${store.customizations.globalRules || ''}\n\nDu er en kraftig kode- og arbeidsagent med tilgang til brukerens lokale arbeidsområde: ${workspaceRoot}. Bruk verktøyene når brukeren ber deg lese, opprette eller kjøre kode.`,
+      content: `${store.customizations.globalRules || ''}${reaSkillSuffix}\n\nDu er en kraftig kode- og arbeidsagent med tilgang til brukerens lokale arbeidsområde: ${workspaceRoot}. Bruk verktøyene når brukeren ber deg lese, opprette eller kjøre kode.`,
     },
     ...conv.messages.map((m) => ({ role: m.role, content: m.content })),
   ];
@@ -996,7 +1008,7 @@ app.post('/api/chat', async (req, res) => {
         body: JSON.stringify({
           model: activeModel,
           messages: llmMessages,
-          tools: AGENT_TOOLS,
+          tools: activeTools,
           tool_choice: 'auto',
         }),
         signal: AbortSignal.timeout(120_000),
@@ -1027,7 +1039,16 @@ app.post('/api/chat', async (req, res) => {
           }
           sendEvent('tool_start', { id: tc.id, name: fnName, args: parsedArgs });
           let result;
-          if (fnName === 'run_command' && store.settings.approvalMode === 'ask') {
+          if (reaManager.isReaTool(fnName)) {
+            if (store.settings.approvalMode === 'ask') {
+              const approved = await requestApproval(sendEvent, fnName, parsedArgs, (id) => myApprovals.add(id));
+              result = approved
+                ? await reaManager.callTool(fnName, parsedArgs).catch((e) => `REA-feil: ${e.message}`)
+                : 'REA-verktøykall ble ikke godkjent av brukeren.';
+            } else {
+              result = await reaManager.callTool(fnName, parsedArgs).catch((e) => `REA-feil: ${e.message}`);
+            }
+          } else if (fnName === 'run_command' && store.settings.approvalMode === 'ask') {
             const approved = await requestApproval(sendEvent, fnName, parsedArgs, (id) => myApprovals.add(id));
             result = approved
               ? await executeLocalTool(fnName, parsedArgs, workspaceRoot)
@@ -1346,6 +1367,53 @@ app.post('/api/antigravity/sync-rules', (req, res) => {
   store.customizations.globalRules = rules;
   writeStore(store);
   res.json({ ok: true, length: rules.length, globalRules: rules });
+});
+
+// ---------- REA (Reverse Engineer Anything) MCP Integration ----------
+app.get('/api/rea/status', (req, res) => {
+  const store = readStore();
+  res.json(reaManager.getStatus(store.settings));
+});
+
+app.post('/api/rea/settings', (req, res) => {
+  const store = readStore();
+  const { reaEnabled, reaSkillEnabled, reaPath } = req.body || {};
+  if (reaEnabled !== undefined) store.settings.reaEnabled = Boolean(reaEnabled);
+  if (reaSkillEnabled !== undefined) store.settings.reaSkillEnabled = Boolean(reaSkillEnabled);
+  if (typeof reaPath === 'string' && reaPath.trim()) store.settings.reaPath = reaPath.trim();
+  writeStore(store);
+  res.json(reaManager.getStatus(store.settings));
+});
+
+app.post('/api/rea/connect', async (req, res) => {
+  const store = readStore();
+  const customPath = (req.body?.reaPath || '').trim() || store.settings.reaPath;
+  try {
+    const status = await reaManager.connect(customPath);
+    store.settings.reaEnabled = true;
+    if (store.settings.reaSkillEnabled === undefined) store.settings.reaSkillEnabled = true;
+    if (customPath) store.settings.reaPath = customPath;
+    writeStore(store);
+    res.json({ ...status, enabled: true, skillEnabled: store.settings.reaSkillEnabled !== false });
+  } catch (err) {
+    res.status(502).json({
+      ...reaManager.getStatus(store.settings),
+      ok: false,
+      error: err.message || 'Kunne ikke starte REA MCP-serveren.',
+    });
+  }
+});
+
+app.post('/api/rea/disconnect', async (req, res) => {
+  const store = readStore();
+  await reaManager.disconnect();
+  store.settings.reaEnabled = false;
+  writeStore(store);
+  res.json(reaManager.getStatus(store.settings));
+});
+
+process.on('exit', () => {
+  reaManager.disconnect().catch(() => {});
 });
 
 // ---------- Production Static Frontend ----------

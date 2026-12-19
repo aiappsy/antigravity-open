@@ -18,6 +18,7 @@
     "start:openhands": "powershell -ExecutionPolicy Bypass -File ./start-openhands.ps1"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "concurrently": "^9.1.2",
     "express": "^4.21.2"
   },

@@ -2,8 +2,10 @@ import React, { useState, useEffect, useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { maxEventId, summarizeEvents } from './lib/openhandsEvents.js';
+import ReaModal from './components/ReaModal.jsx';
 import {
   Plus,
+  SearchCode,
   SlidersHorizontal,
   Folder,
   Settings,
@@ -61,7 +63,14 @@ function ToolCard({ tool }) {
           ) : (
             <FileCode2 className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
           )}
-          <span className="font-medium text-neutral-800">{tool.name}</span>
+          <span className="font-medium text-neutral-800 flex items-center gap-1.5">
+            {tool.name?.startsWith('rea__') && (
+              <span className="text-[9px] px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 font-semibold uppercase tracking-wide">
+                REA
+              </span>
+            )}
+            {tool.name?.startsWith('rea__') ? tool.name.slice(5) : tool.name}
+          </span>
           <span className="text-neutral-500 truncate">
             {tool.args?.relativePath || tool.args?.command || tool.args?.subpath || ''}
           </span>
@@ -124,6 +133,10 @@ export default function App() {
   const [syncLoading, setSyncLoading] = useState(false);
   const [syncSearch, setSyncSearch] = useState('');
   const [syncNotice, setSyncNotice] = useState('');
+  const [reaOpen, setReaOpen] = useState(false);
+  const [reaStatus, setReaStatus] = useState(null);
+  const [reaLoading, setReaLoading] = useState(false);
+  const [reaError, setReaError] = useState('');
 
   // Settings form state
   const [apiKeyInput, setApiKeyInput] = useState('');
@@ -328,9 +341,67 @@ export default function App() {
     }
   };
 
+  const loadReaStatus = async () => {
+    try {
+      const r = await fetch('/api/rea/status').then((res) => res.json());
+      setReaStatus(r);
+    } catch {}
+  };
+
+  const handleReaConnect = async (customPath) => {
+    setReaLoading(true);
+    setReaError('');
+    try {
+      const res = await fetch('/api/rea/connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reaPath: customPath }),
+      });
+      const data = await res.json();
+      setReaStatus(data);
+      if (!res.ok || data.ok === false) {
+        setReaError(data.error || 'Could not start REA MCP server.');
+      }
+    } catch (err) {
+      setReaError(err.message);
+    } finally {
+      setReaLoading(false);
+    }
+  };
+
+  const handleReaDisconnect = async () => {
+    setReaLoading(true);
+    setReaError('');
+    try {
+      const data = await fetch('/api/rea/disconnect', { method: 'POST' }).then((r) => r.json());
+      setReaStatus(data);
+    } finally {
+      setReaLoading(false);
+    }
+  };
+
+  const handleReaToggleSkill = async (enabled) => {
+    const data = await fetch('/api/rea/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reaSkillEnabled: enabled }),
+    }).then((r) => r.json());
+    setReaStatus(data);
+  };
+
+  const handleReaSavePath = async (reaPath) => {
+    const data = await fetch('/api/rea/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reaPath }),
+    }).then((r) => r.json());
+    setReaStatus(data);
+  };
+
   useEffect(() => {
     loadState();
     checkOpenHands();
+    loadReaStatus();
     const interval = setInterval(checkOpenHands, 15000);
     return () => clearInterval(interval);
   }, []);
@@ -681,6 +752,26 @@ export default function App() {
               >
                 <RefreshCw className="w-4 h-4 text-emerald-600" />
                 Antigravity Sync
+              </button>
+              <button
+                onClick={() => {
+                  setReaOpen(true);
+                  loadReaStatus();
+                }}
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-sm text-neutral-700 hover:bg-neutral-200/60 transition"
+              >
+                <span className="flex items-center gap-2.5">
+                  <SearchCode className="w-4 h-4 text-indigo-600" />
+                  <span>REA</span>
+                </span>
+                <span className="flex items-center gap-1.5 text-[10px] font-medium text-neutral-500">
+                  {reaStatus?.connected ? `${reaStatus.toolCount}` : ''}
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      reaStatus?.connected ? 'bg-emerald-500' : 'bg-neutral-300'
+                    }`}
+                  />
+                </span>
               </button>
             </div>
 
@@ -1848,6 +1939,22 @@ export default function App() {
           </div>
         </div>
       )}
+      <ReaModal
+        open={reaOpen}
+        onClose={() => setReaOpen(false)}
+        reaStatus={reaStatus}
+        loading={reaLoading}
+        error={reaError}
+        onConnect={handleReaConnect}
+        onDisconnect={handleReaDisconnect}
+        onToggleSkill={handleReaToggleSkill}
+        onSavePath={handleReaSavePath}
+        onUsePrompt={(prompt) => {
+          setInput(prompt);
+          setReaOpen(false);
+          setEngine('openrouter');
+        }}
+      />
     </div>
   );
 }
