@@ -92,26 +92,44 @@ class ReaManager {
         args = [local.entryScript, 'mcp'];
         cwd = local.dir;
         this.mode = 'local';
+      } else if (process.platform === 'win32') {
+        command = process.env.ComSpec || 'cmd.exe';
+        args = ['/d', '/s', '/c', 'npx', '-y', 'rea-agents@latest', 'mcp'];
+        cwd = local.exists ? local.dir : process.cwd();
+        this.mode = 'npx';
       } else {
-        command = process.platform === 'win32' ? 'npx.cmd' : 'npx';
+        command = 'npx';
         args = ['-y', 'rea-agents@latest', 'mcp'];
         cwd = local.exists ? local.dir : process.cwd();
         this.mode = 'npx';
       }
 
+      const stderrChunks = [];
       const transport = new StdioClientTransport({
         command,
         args,
         cwd,
         env: { ...process.env },
+        stderr: 'pipe',
       });
+      if (transport.stderr) {
+        transport.stderr.on('data', (chunk) => {
+          stderrChunks.push(chunk.toString('utf8'));
+          if (stderrChunks.length > 40) stderrChunks.shift();
+        });
+      }
 
       const client = new Client(
         { name: 'antigravity-open', version: '1.0.0' },
         { capabilities: {} }
       );
 
-      await client.connect(transport);
+      try {
+        await client.connect(transport, { timeout: 60_000 });
+      } catch (connectErr) {
+        const stderrText = stderrChunks.join('').trim().slice(-600);
+        throw new Error(stderrText ? `${connectErr.message} — ${stderrText}` : connectErr.message);
+      }
       const listed = await client.listTools();
       this.transport = transport;
       this.client = client;
