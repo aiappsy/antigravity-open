@@ -973,12 +973,14 @@ app.post('/api/chat', async (req, res) => {
   sendEvent('conversation', { conversationId: conv.id, title: conv.title });
 
   const reaActive = reaManager.connected && store.settings.reaEnabled !== false;
+  const reaCategory = store.settings.reaCategory || 'web';
+  const cdpInfo = reaActive ? await reaManager.checkDebugBrowser() : { running: false };
   const reaSkillSuffix =
     reaActive && store.settings.reaSkillEnabled !== false
-      ? reaManager.getSkillPrompt(store.settings.reaPath)
+      ? reaManager.getSkillPrompt(store.settings.reaPath, reaCategory, cdpInfo.running)
       : '';
   const activeTools = reaActive
-    ? [...AGENT_TOOLS, ...reaManager.getOpenAiToolDefinitions()]
+    ? [...AGENT_TOOLS, ...reaManager.getOpenAiToolDefinitions(reaCategory)]
     : AGENT_TOOLS;
 
   const llmMessages = [
@@ -1370,19 +1372,39 @@ app.post('/api/antigravity/sync-rules', (req, res) => {
 });
 
 // ---------- REA (Reverse Engineer Anything) MCP Integration ----------
-app.get('/api/rea/status', (req, res) => {
+app.get('/api/rea/status', async (req, res) => {
   const store = readStore();
-  res.json(reaManager.getStatus(store.settings));
+  const browser = await reaManager.checkDebugBrowser();
+  res.json({ ...reaManager.getStatus(store.settings), browser });
 });
 
-app.post('/api/rea/settings', (req, res) => {
+app.post('/api/rea/settings', async (req, res) => {
   const store = readStore();
-  const { reaEnabled, reaSkillEnabled, reaPath } = req.body || {};
+  const { reaEnabled, reaSkillEnabled, reaPath, reaCategory } = req.body || {};
   if (reaEnabled !== undefined) store.settings.reaEnabled = Boolean(reaEnabled);
   if (reaSkillEnabled !== undefined) store.settings.reaSkillEnabled = Boolean(reaSkillEnabled);
   if (typeof reaPath === 'string' && reaPath.trim()) store.settings.reaPath = reaPath.trim();
+  if (['web', 'js', 'android', 'native', 'all'].includes(reaCategory)) {
+    store.settings.reaCategory = reaCategory;
+  }
   writeStore(store);
-  res.json(reaManager.getStatus(store.settings));
+  const browser = await reaManager.checkDebugBrowser();
+  res.json({ ...reaManager.getStatus(store.settings), browser });
+});
+
+app.get('/api/rea/browser/status', async (req, res) => {
+  const browser = await reaManager.checkDebugBrowser();
+  res.json(browser);
+});
+
+app.post('/api/rea/browser/launch', async (req, res) => {
+  try {
+    const url = String(req.body?.url || 'https://muse.ai/').trim() || 'https://muse.ai/';
+    const browser = await reaManager.launchDebugBrowser(url);
+    res.json({ ok: true, browser });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
 });
 
 app.post('/api/rea/connect', async (req, res) => {

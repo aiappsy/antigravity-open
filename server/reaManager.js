@@ -1,11 +1,43 @@
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
+const { spawn } = require('child_process');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
 
 const DEFAULT_REA_DIR = path.resolve(__dirname, '..', '..', 'rea');
 const REA_TOOL_PREFIX = 'rea__';
-const MAX_SKILL_CHARS = 8000;
+const MAX_SKILL_CHARS = 4500;
+const DEFAULT_CDP_PORT = 9222;
+const DEFAULT_CDP_URL = `http://127.0.0.1:${DEFAULT_CDP_PORT}`;
+
+const CATEGORY_MATCHERS = {
+  web: /(web|browser|cdp|har|screenshot|webmcp)/i,
+  js: /(javascript|electron|bundle|source_location|module_imports|export_shapes|asar)/i,
+  android: /(android|apk|jadx|dex|manifest|smali|frida)/i,
+  native: /(native|binary|hopper|ghidra|ida|cutter|lldb|instruction|address|procedure|bookmark|comment|disassembl|symbol|import|export|macho|elf|pe)/i,
+};
+
+function findBrowserExecutable() {
+  if (process.platform === 'win32') {
+    const candidates = [
+      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+      path.join(process.env.LOCALAPPDATA || '', 'Google\\Chrome\\Application\\chrome.exe'),
+      'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+      'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+    ];
+    return candidates.find((p) => p && fs.existsSync(p)) || null;
+  }
+  if (process.platform === 'darwin') {
+    const candidates = [
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    ];
+    return candidates.find((p) => fs.existsSync(p)) || null;
+  }
+  return null;
+}
 
 class ReaManager {
   constructor() {
@@ -37,21 +69,101 @@ class ReaManager {
     };
   }
 
-  getSkillPrompt(customPath) {
+  async checkDebugBrowser() {
+    try {
+      const r = await fetch(`${DEFAULT_CDP_URL}/json/list`, {
+        signal: AbortSignal.timeout(1500),
+      });
+      if (!r.ok) return { running: false, url: DEFAULT_CDP_URL, tabs: [] };
+      const list = await r.json();
+      const tabs = (Array.isArray(list) ? list : [])
+        .filter((t) => t.type === 'page')
+        .map((t) => ({ id: t.id, title: t.title, url: t.url }));
+      return { running: true, url: DEFAULT_CDP_URL, tabs };
+    } catch {
+      return { running: false, url: DEFAULT_CDP_URL, tabs: [] };
+    }
+  }
+
+  async launchDebugBrowser(targetUrl = 'https://muse.ai/') {
+    const status = await this.checkDebugBrowser();
+    if (status.running) {
+      // Open the requested URL in a new tab if CDP browser is already running
+      try {
+        await fetch(`${DEFAULT_CDP_URL}/json/new?${encodeURIComponent(targetUrl)}`, {
+          method: 'PUT',
+          signal: AbortSignal.timeout(2500),
+        });
+      } catch {}
+      return await this.checkDebugBrowser();
+    }
+
+    const exe = findBrowserExecutable();
+    if (!exe) {
+      throw new Error('Could not find Chrome or Edge on this computer.');
+    }
+
+    const profileDir = path.join(os.tmpdir(), 'antigravity-open-rea-cdp');
+    fs.mkdirSync(profileDir, { recursive: true });
+
+    const args = [
+      `--remote-debugging-port=${DEFAULT_CDP_PORT}`,
+      '--remote-debugging-address=127.0.0.1',
+      `--user-data-dir=${profileDir}`,
+      '--no-first-run',
+      '--no-default-browser-check',
+      targetUrl,
+    ];
+
+    const child = spawn(exe, args, { detached: true, stdio: 'ignore' });
+    child.unref();
+
+    for (let i = 0; i < 15; i++) {
+      await new Promise((r) => setTimeout(r, 400));
+      const check = await this.checkDebugBrowser();
+      if (check.running) return check;
+    }
+    return { running: false, url: DEFAULT_CDP_URL, tabs: [], launching: true };
+  }
+
+  getFilteredTools(category = 'web') {
+    if (!category || category === 'all') return this.tools;
+    const matcher = CATEGORY_MATCHERS[category];
+    if (!matcher) return this.tools;
+    return this.tools.filter((t) => matcher.test(t.name) || matcher.test(t.description || ''));
+  }
+
+  getCountsByCategory() {
+    return {
+      web: this.getFilteredTools('web').length,
+      js: this.getFilteredTools('js').length,
+      android: this.getFilteredTools('android').length,
+      native: this.getFilteredTools('native').length,
+      all: this.tools.length,
+    };
+  }
+
+  getSkillPrompt(customPath, category = 'web', cdpRunning = false) {
+    const cdpHint = cdpRunning
+      ? `\nA live Chrome/Edge debugging browser is ALREADY running at ${DEFAULT_CDP_URL}. For live website or Electron inspection, call ${REA_TOOL_PREFIX}list_browser_targets with endpoint "${DEFAULT_CDP_URL}" first, then ${REA_TOOL_PREFIX}inspect_web_page (or ${REA_TOOL_PREFIX}analyze_web_bundle / ${REA_TOOL_PREFIX}observe_web_session) on the target page.`
+      : `\nIf live browser inspection fails because no CDP browser is running on ${DEFAULT_CDP_URL}, clearly tell the user to click "Launch Debug Browser" in the REA panel first.`;
+
     const info = this.resolveLocalCheckout(customPath);
     if (info.hasSkill) {
       try {
         const raw = fs.readFileSync(info.skillPath, 'utf8');
         const stripped = raw.replace(/^---[\s\S]*?---\s*/, '').trim();
-        return `\n\n--- REA (Reverse Engineer Anything) Skill ---\n${stripped.slice(0, MAX_SKILL_CHARS)}`;
+        return `\n\n--- REA (Reverse Engineer Anything | Active filter: ${category}) ---${cdpHint}\n${stripped.slice(0, MAX_SKILL_CHARS)}`;
       } catch {}
     }
-    return `\n\n--- REA (Reverse Engineer Anything) Skill ---\nYou have access to REA tools (prefixed with "${REA_TOOL_PREFIX}") for inspecting native binaries, Electron/JavaScript apps, .NET assemblies, Android APKs, and websites. Always ground every claim in concrete evidence returned by REA tools, clearly note limitations, and explain findings concisely before proposing or building an implementation.`;
+    return `\n\n--- REA (Reverse Engineer Anything | Active filter: ${category}) ---${cdpHint}\nYou have access to REA tools (prefixed with "${REA_TOOL_PREFIX}"). Ground every claim in concrete evidence returned by REA tools.`;
   }
 
   getStatus(settings = {}) {
     const targetPath = settings.reaPath || this.reaPath || DEFAULT_REA_DIR;
+    const category = settings.reaCategory || 'web';
     const local = this.resolveLocalCheckout(targetPath);
+    const activeTools = this.getFilteredTools(category);
     return {
       connected: this.connected,
       connecting: this.connecting,
@@ -63,12 +175,16 @@ class ReaManager {
       hasSkill: local.hasSkill,
       skillEnabled: settings.reaSkillEnabled !== false,
       enabled: Boolean(settings.reaEnabled),
+      category,
+      countsByCategory: this.getCountsByCategory(),
+      activeToolCount: activeTools.length,
       toolCount: this.tools.length,
-      tools: this.tools.map((t) => ({
+      tools: activeTools.map((t) => ({
         name: t.name,
         prefixedName: `${REA_TOOL_PREFIX}${t.name}`,
         description: (t.description || '').slice(0, 260),
       })),
+      cdpUrl: DEFAULT_CDP_URL,
       lastError: this.lastError,
     };
   }
@@ -163,10 +279,11 @@ class ReaManager {
     } catch {}
   }
 
-  getOpenAiToolDefinitions() {
+  getOpenAiToolDefinitions(category = 'web') {
     if (!this.connected || !this.tools.length) return [];
-    // OpenAI / OpenRouter cap function names at 64 chars
-    return this.tools.map((t) => {
+    const subset = this.getFilteredTools(category);
+    // OpenAI / OpenRouter cap function names at 64 chars and prefer smaller tool lists
+    return subset.map((t) => {
       const fnName = `${REA_TOOL_PREFIX}${t.name}`.slice(0, 64);
       const schema = t.inputSchema && typeof t.inputSchema === 'object'
         ? t.inputSchema
@@ -175,7 +292,7 @@ class ReaManager {
         type: 'function',
         function: {
           name: fnName,
-          description: (t.description || `REA tool: ${t.name}`).slice(0, 500),
+          description: (t.description || `REA tool: ${t.name}`).slice(0, 320),
           parameters: schema,
         },
       };

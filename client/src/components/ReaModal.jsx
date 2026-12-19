@@ -14,19 +14,22 @@ import {
   Power,
   Sparkles,
   ArrowRight,
+  ExternalLink,
 } from 'lucide-react';
 
 const QUICK_ACTIONS = [
   {
     id: 'web',
+    category: 'web',
     icon: Globe,
     title: 'Inspect a Website',
-    desc: 'Analyze how a live web app feature works and rebuild it.',
+    desc: 'Analyze how a live web app feature works with real CDP evidence.',
     prompt:
-      'Use REA to inspect this website feature and explain how it works with concrete evidence, then help me build a clean version for my project: https://example.com',
+      'Use rea__list_browser_targets with endpoint "http://127.0.0.1:9222" to find the open tab, then call rea__inspect_web_page to inspect the live page with concrete evidence, explain how the feature works, and build a clean version for my project.',
   },
   {
     id: 'electron',
+    category: 'js',
     icon: Package,
     title: 'Analyze Electron / JS App',
     desc: 'Unpack bundled JS, trace IPC handlers, or inspect app logic.',
@@ -35,6 +38,7 @@ const QUICK_ACTIONS = [
   },
   {
     id: 'binary',
+    category: 'native',
     icon: Cpu,
     title: 'Examine a Binary / EXE',
     desc: 'Look inside compiled executables, DLLs, or native artifacts.',
@@ -43,12 +47,21 @@ const QUICK_ACTIONS = [
   },
   {
     id: 'android',
+    category: 'android',
     icon: Smartphone,
     title: 'Inspect Android APK',
     desc: 'Review app structure, manifest, permissions, and key flows.',
     prompt:
       'Use REA to inspect this Android APK and explain its key components, permissions, and network/API behavior: C:\\path\\to\\app.apk',
   },
+];
+
+const CATEGORIES = [
+  { id: 'web', label: 'Web' },
+  { id: 'js', label: 'Electron / JS' },
+  { id: 'android', label: 'Android' },
+  { id: 'native', label: 'Native' },
+  { id: 'all', label: 'All' },
 ];
 
 export default function ReaModal({
@@ -60,17 +73,33 @@ export default function ReaModal({
   onConnect,
   onDisconnect,
   onToggleSkill,
+  onChangeCategory,
+  onLaunchBrowser,
   onSavePath,
   onUsePrompt,
 }) {
   const [showTools, setShowTools] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [pathInput, setPathInput] = useState(reaStatus?.reaPath || '');
+  const [browserUrl, setBrowserUrl] = useState('https://muse.ai/');
+  const [launchingBrowser, setLaunchingBrowser] = useState(false);
 
   if (!open) return null;
 
   const isConnected = Boolean(reaStatus?.connected);
   const tools = reaStatus?.tools || [];
+  const activeCategory = reaStatus?.category || 'web';
+  const counts = reaStatus?.countsByCategory || {};
+  const browser = reaStatus?.browser || { running: false, tabs: [] };
+
+  const handleLaunch = async () => {
+    setLaunchingBrowser(true);
+    try {
+      await onLaunchBrowser(browserUrl.trim() || 'https://muse.ai/');
+    } finally {
+      setLaunchingBrowser(false);
+    }
+  };
 
   return (
     <div className="fixed inset-0 bg-black/30 backdrop-blur-[2px] flex items-center justify-center p-4 z-50">
@@ -86,7 +115,7 @@ export default function ReaModal({
                 REA — Reverse Engineer Anything
               </div>
               <div className="text-[11px] text-neutral-500">
-                Inspect websites, Electron/JS apps, APKs, and binaries right from chat
+                Inspect live websites, Electron/JS apps, APKs, and binaries right from chat
               </div>
             </div>
           </div>
@@ -119,12 +148,12 @@ export default function ReaModal({
                 {loading
                   ? 'Starting REA MCP server...'
                   : isConnected
-                    ? `Connected · ${tools.length} tool${tools.length === 1 ? '' : 's'} ready`
+                    ? `Connected · ${reaStatus.activeToolCount ?? tools.length} active of ${reaStatus.toolCount} tools`
                     : 'Not connected'}
               </div>
               <div className="text-[11px] text-neutral-600">
                 {isConnected
-                  ? `Running via ${reaStatus.mode === 'local' ? 'local REA checkout' : 'npx rea-agents'}. Ask any question or pick a quick action below.`
+                  ? `Running via ${reaStatus.mode === 'local' ? 'local REA checkout' : 'npx rea-agents'}. Only the selected category is sent to save tokens.`
                   : 'Click Connect to start REA. Its tools will automatically appear in OpenRouter Direct chats.'}
               </div>
             </div>
@@ -161,6 +190,86 @@ export default function ReaModal({
             </div>
           )}
 
+          {/* Step 2: Live Debug Browser (for real website inspection) */}
+          <div className="p-3.5 rounded-xl border border-neutral-200 bg-white space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-medium text-neutral-900">
+                <Globe className="w-4 h-4 text-blue-600" />
+                Live Debug Browser (required for live website inspection)
+              </div>
+              <span
+                className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-medium ${
+                  browser.running
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-neutral-100 text-neutral-500'
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    browser.running ? 'bg-emerald-500' : 'bg-neutral-400'
+                  }`}
+                />
+                {browser.running ? `Ready · ${browser.tabs?.length || 0} tab(s)` : 'Not running'}
+              </span>
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={browserUrl}
+                onChange={(e) => setBrowserUrl(e.target.value)}
+                placeholder="https://muse.ai/"
+                className="flex-1 px-3 py-1.5 rounded-xl border border-neutral-200 text-xs focus:outline-none focus:border-neutral-400"
+              />
+              <button
+                type="button"
+                onClick={handleLaunch}
+                disabled={launchingBrowser}
+                className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-medium flex items-center gap-1.5 shrink-0"
+              >
+                {launchingBrowser ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <ExternalLink className="w-3.5 h-3.5" />
+                )}
+                {browser.running ? 'Open URL' : 'Launch Debug Browser'}
+              </button>
+            </div>
+            <div className="text-[11px] text-neutral-500">
+              Opens a clean Chrome/Edge window on <code className="bg-neutral-100 px-1 rounded">http://127.0.0.1:9222</code> so REA can passively inspect the live DOM, scripts, and player elements with real evidence.
+            </div>
+          </div>
+
+          {/* Step 3: Tool Category Filter (saves ~90% tokens!) */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-neutral-800">Active Tool Category</span>
+              <span className="text-[10px] text-emerald-700 font-medium">
+                Keeps prompts fast &amp; cheap (~90% fewer tokens)
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {CATEGORIES.map((c) => {
+                const count = counts[c.id];
+                const active = activeCategory === c.id;
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => onChangeCategory(c.id)}
+                    className={`px-3 py-1.5 rounded-xl border text-xs font-medium transition ${
+                      active
+                        ? 'bg-neutral-900 text-white border-neutral-900'
+                        : 'bg-white text-neutral-700 border-neutral-200 hover:bg-neutral-50'
+                    }`}
+                  >
+                    {c.label}
+                    {typeof count === 'number' && isConnected ? ` (${count})` : ''}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Skill Toggle */}
           <div className="p-3.5 rounded-xl border border-neutral-200 bg-white flex items-center justify-between gap-3">
             <div className="flex items-start gap-2.5">
@@ -190,13 +299,13 @@ export default function ReaModal({
             </button>
           </div>
 
-          {/* Step 2: Intuitive Quick Actions */}
+          {/* Quick Actions */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <span className="font-semibold text-neutral-800">
                 Quick Actions — pick what you want to investigate
               </span>
-              <span className="text-[10px] text-neutral-400">Prefills chat prompt</span>
+              <span className="text-[10px] text-neutral-400">Sets filter &amp; prefills chat</span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {QUICK_ACTIONS.map((a) => {
@@ -205,7 +314,12 @@ export default function ReaModal({
                   <button
                     key={a.id}
                     type="button"
-                    onClick={() => onUsePrompt(a.prompt)}
+                    onClick={() => {
+                      if (a.category && a.category !== activeCategory) {
+                        onChangeCategory(a.category);
+                      }
+                      onUsePrompt(a.prompt);
+                    }}
                     className="group p-3.5 rounded-xl border border-neutral-200 hover:border-indigo-300 hover:bg-indigo-50/40 text-left transition flex flex-col justify-between gap-2"
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -220,10 +334,6 @@ export default function ReaModal({
                 );
               })}
             </div>
-            <p className="text-[11px] text-neutral-400 pt-0.5">
-              Tip: Models with strong tool-calling (like <strong>Claude Sonnet</strong> or{' '}
-              <strong>DeepSeek V3</strong>) give the best results with REA.
-            </p>
           </div>
 
           {/* Discovered Tools */}
@@ -236,7 +346,7 @@ export default function ReaModal({
               >
                 <span className="flex items-center gap-2">
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                  Available REA tools ({tools.length})
+                  Active REA tools in &ldquo;{activeCategory}&rdquo; ({tools.length})
                 </span>
                 {showTools ? (
                   <ChevronDown className="w-4 h-4 text-neutral-400" />

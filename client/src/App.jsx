@@ -398,6 +398,34 @@ export default function App() {
     setReaStatus(data);
   };
 
+  const handleReaChangeCategory = async (reaCategory) => {
+    const data = await fetch('/api/rea/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reaCategory }),
+    }).then((r) => r.json());
+    setReaStatus(data);
+  };
+
+  const handleReaLaunchBrowser = async (url) => {
+    setReaError('');
+    try {
+      const res = await fetch('/api/rea/browser/launch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.ok === false) {
+        setReaError(data.error || 'Could not launch Chrome/Edge debug browser.');
+      } else {
+        await loadReaStatus();
+      }
+    } catch (err) {
+      setReaError(err.message);
+    }
+  };
+
   useEffect(() => {
     loadState();
     checkOpenHands();
@@ -765,7 +793,7 @@ export default function App() {
                   <span>REA</span>
                 </span>
                 <span className="flex items-center gap-1.5 text-[10px] font-medium text-neutral-500">
-                  {reaStatus?.connected ? `${reaStatus.toolCount}` : ''}
+                  {reaStatus?.connected ? `${reaStatus.activeToolCount ?? reaStatus.toolCount}` : ''}
                   <span
                     className={`w-2 h-2 rounded-full ${
                       reaStatus?.connected ? 'bg-emerald-500' : 'bg-neutral-300'
@@ -1948,6 +1976,8 @@ export default function App() {
         onConnect={handleReaConnect}
         onDisconnect={handleReaDisconnect}
         onToggleSkill={handleReaToggleSkill}
+        onChangeCategory={handleReaChangeCategory}
+        onLaunchBrowser={handleReaLaunchBrowser}
         onSavePath={handleReaSavePath}
         onUsePrompt={(prompt) => {
           setInput(prompt);
