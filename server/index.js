@@ -1137,10 +1137,10 @@ app.post('/api/chat', async (req, res) => {
             if (store.settings.approvalMode === 'ask') {
               const approved = await requestApproval(sendEvent, fnName, parsedArgs, (id) => myApprovals.add(id));
               result = approved
-                ? await reaManager.callTool(fnName, parsedArgs).catch((e) => `REA-feil: ${e.message}`)
+                ? await reaManager.callTool(fnName, parsedArgs, workspaceRoot).catch((e) => `REA-feil: ${e.message}`)
                 : 'REA-verktøykall ble ikke godkjent av brukeren.';
             } else {
-              result = await reaManager.callTool(fnName, parsedArgs).catch((e) => `REA-feil: ${e.message}`);
+              result = await reaManager.callTool(fnName, parsedArgs, workspaceRoot).catch((e) => `REA-feil: ${e.message}`);
             }
           } else if (['github_push', 'firebase_list_sites', 'firebase_deploy_isolated'].includes(fnName)) {
             if (fnName !== 'firebase_list_sites' && store.settings.approvalMode === 'ask') {

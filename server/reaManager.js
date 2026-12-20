@@ -312,26 +312,94 @@ class ReaManager {
     return match ? match.name : raw;
   }
 
-  async callTool(prefixedName, args = {}) {
+  async callTool(prefixedName, args = {}, workspaceRoot = null) {
     if (!this.connected || !this.client) {
       throw new Error('REA er ikke tilkoblet. Åpne REA-panelet og klikk "Connect".');
     }
     const toolName = this.resolveToolName(prefixedName);
-    const result = await this.client.callTool({
-      name: toolName,
-      arguments: args || {},
-    });
-    if (result?.content && Array.isArray(result.content)) {
-      return result.content
-        .map((c) => {
-          if (c.type === 'text') return c.text;
-          if (c.type === 'resource') return c.resource?.text || JSON.stringify(c.resource);
-          return JSON.stringify(c);
-        })
-        .join('\n')
-        .slice(0, 24000);
+    // Longer timeout (180s) so heavy tools like analyze_web_bundle finish cleanly instead of timing out at 60s
+    const result = await this.client.callTool(
+      {
+        name: toolName,
+        arguments: args || {},
+      },
+      undefined,
+      { timeout: 180_000 }
+    );
+
+    const evidenceDir = workspaceRoot ? path.join(workspaceRoot, 'rea-evidence') : null;
+    if (evidenceDir) {
+      try {
+        fs.mkdirSync(evidenceDir, { recursive: true });
+      } catch {}
     }
-    return JSON.stringify(result).slice(0, 24000);
+    const stamp = Date.now();
+    const savedPaths = [];
+    const parts = [];
+
+    const extractEmbeddedPng = (rawText) => {
+      if (typeof rawText !== 'string' || !evidenceDir) return rawText;
+      // Replace huge inline base64 PNG strings with a real saved .png file on disk
+      return rawText.replace(
+        /"(data_base64|base64|image_base64|png_base64|data)"\s*:\s*"([A-Za-z0-9+/=]{2000,})"/g,
+        (match, key, b64) => {
+          try {
+            const fname = `${toolName}-${stamp}.png`;
+            const fpath = path.join(evidenceDir, fname);
+            fs.writeFileSync(fpath, Buffer.from(b64, 'base64'));
+            savedPaths.push(`rea-evidence/${fname}`);
+            return `"${key}":"[saved screenshot to rea-evidence/${fname}]"`;
+          } catch {
+            return `"${key}":"[base64 image omitted: ${b64.length} chars]"`;
+          }
+        }
+      );
+    };
+
+    if (result?.content && Array.isArray(result.content)) {
+      for (const c of result.content) {
+        if (c.type === 'image' && c.data && evidenceDir) {
+          try {
+            const ext = (c.mimeType || 'image/png').split('/')[1] || 'png';
+            const fname = `${toolName}-${stamp}.${ext}`;
+            fs.writeFileSync(path.join(evidenceDir, fname), Buffer.from(c.data, 'base64'));
+            savedPaths.push(`rea-evidence/${fname}`);
+            parts.push(`[Saved screenshot: rea-evidence/${fname} (${c.mimeType || 'image/png'})]`);
+          } catch (e) {
+            parts.push(`[Image omitted: ${e.message}]`);
+          }
+        } else if (c.type === 'text') {
+          parts.push(extractEmbeddedPng(c.text));
+        } else if (c.type === 'resource') {
+          parts.push(extractEmbeddedPng(c.resource?.text || JSON.stringify(c.resource)));
+        } else {
+          parts.push(extractEmbeddedPng(JSON.stringify(c)));
+        }
+      }
+    } else {
+      parts.push(extractEmbeddedPng(JSON.stringify(result)));
+    }
+
+    const combined = parts.join('\n');
+
+    // Persist 100% UNTRUNCATED output locally so nothing REA discovers is ever lost
+    let fullEvidenceRel = null;
+    if (evidenceDir && combined.length > 0) {
+      try {
+        const fname = `${toolName}-${stamp}.json`;
+        fs.writeFileSync(path.join(evidenceDir, fname), combined, 'utf8');
+        fullEvidenceRel = `rea-evidence/${fname}`;
+        savedPaths.push(fullEvidenceRel);
+      } catch {}
+    }
+
+    const header = savedPaths.length
+      ? `[Full REA output saved locally (untruncated): ${savedPaths.join(', ')} | ${combined.length} chars]\n`
+      : '';
+
+    return combined.length > 10000
+      ? `${header}${combined.slice(0, 10000)}\n...[preview truncated; full ${combined.length} chars saved at ${fullEvidenceRel || 'disk'}]`
+      : `${header}${combined}`;
   }
 }
 
