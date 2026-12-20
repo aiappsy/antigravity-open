@@ -1008,15 +1008,187 @@ app.post('/api/approvals/:id', (req, res) => {
   res.json({ ok: true });
 });
 
+function pickAvailableModel(store, candidates, fallback) {
+  const catalog = Array.isArray(store.importedModels) ? store.importedModels : [];
+  for (const id of candidates) {
+    const found = catalog.find((m) => m.id === id || m.id.startsWith(id));
+    if (found) return found.id;
+  }
+  return fallback;
+}
+
+function selectModelForTask(message = '', store) {
+  const t = String(message).toLowerCase();
+
+  // Stage 1: Heavy scanning, REA inspections, summarizing large exports -> cheapest 1M context model
+  if (
+    /(rea__|inspect|reverse.?engineer|export_web|analyze_web|muse-export|summarize|scan|list_files|large|chunk|bundle|log)/.test(t)
+  ) {
+    return {
+      model: pickAvailableModel(
+        store,
+        ['google/gemini-2.5-flash-lite', 'google/gemini-2.5-flash', 'deepseek/deepseek-chat-v3-0324'],
+        'deepseek/deepseek-chat-v3-0324'
+      ),
+      stage: 'inspect',
+      reason: 'Auto-picked for cheap large-context scanning / REA inspection',
+    };
+  }
+
+  // Stage 4: Deep debugging, architecture, hard reasoning -> DeepSeek R1
+  if (/(debug|why does|root cause|architect|security|audit|fix this bug|error|crash|complex|compare)/.test(t)) {
+    return {
+      model: pickAvailableModel(
+        store,
+        ['deepseek/deepseek-r1-0528', 'deepseek/deepseek-r1', 'deepseek/deepseek-chat-v3-0324'],
+        'deepseek/deepseek-chat-v3-0324'
+      ),
+      stage: 'reason',
+      reason: 'Auto-picked for deep reasoning / debugging',
+    };
+  }
+
+  // Stage 2: Building, coding, creating files, deploying -> DeepSeek V3
+  if (/(build|create|write|edit|refactor|clone|react|vite|html|css|app|deploy|github|firebase|push|install|run )/.test(t)) {
+    return {
+      model: pickAvailableModel(
+        store,
+        ['deepseek/deepseek-chat-v3-0324', 'deepseek/deepseek-chat', 'openai/gpt-4o-mini'],
+        'deepseek/deepseek-chat-v3-0324'
+      ),
+      stage: 'build',
+      reason: 'Auto-picked best quality-per-krone for building & deploying',
+    };
+  }
+
+  // Stage 3: Quick everyday questions / small edits -> GPT-4o mini
+  return {
+    model: pickAvailableModel(
+      store,
+      ['openai/gpt-4o-mini', 'google/gemini-2.5-flash-lite', 'deepseek/deepseek-chat-v3-0324'],
+      'deepseek/deepseek-chat-v3-0324'
+    ),
+    stage: 'quick',
+    reason: 'Auto-picked lowest-cost model for quick question / tweak',
+  };
+}
+
+function suggestNextSteps(message = '', finalReply = '', toolSteps = [], savedProject = null) {
+  const toolNames = toolSteps.map((t) => t.name || '');
+  const usedRea = toolNames.some((n) => n.startsWith('rea__'));
+  const wroteFiles = toolNames.includes('write_file');
+  const pushedGithub = toolNames.includes('github_push');
+  const deployedFirebase = toolNames.includes('firebase_deploy_isolated');
+  const listedFirebase = toolNames.includes('firebase_list_sites');
+
+  // Detect folder name mentioned in tool calls or reply
+  let folder = savedProject?.folder || '';
+  if (!folder) {
+    for (const t of toolSteps) {
+      if (t.args?.folder) {
+        folder = String(t.args.folder);
+        break;
+      }
+      if (t.args?.relativePath && String(t.args.relativePath).includes('/')) {
+        folder = String(t.args.relativePath).split('/')[0];
+        break;
+      }
+    }
+  }
+  if (!folder && /muse-clone-app/i.test(finalReply)) folder = 'muse-clone-app';
+  else if (!folder && /muse-clone/i.test(finalReply)) folder = 'muse-clone';
+
+  if (deployedFirebase) {
+    return {
+      stage: 'Live',
+      question: 'Your app is live on an isolated Firebase Hosting site! What would you like to do next?',
+      folder,
+      actions: [
+        { type: 'preview_live', label: 'Preview Live Site' },
+        { type: 'prompt', label: 'Keep Improving', prompt: `Let's improve ${folder || 'the app'} — add polish, mobile layout checks, and connect real AI chat.` },
+      ],
+    };
+  }
+
+  if (pushedGithub) {
+    return {
+      stage: 'On GitHub',
+      question: 'Your code is pushed to GitHub! Ready to deploy it to its own isolated Firebase Hosting site?',
+      folder,
+      actions: [
+        { type: 'prompt', label: 'Check Firebase Sites', prompt: 'List all existing Firebase Hosting sites in bizmaster-abfed so we pick a safe new site ID.' },
+        { type: 'deploy', label: 'Open Deploy Center', folder: folder || 'muse-clone-app' },
+      ],
+    };
+  }
+
+  if (usedRea) {
+    return {
+      stage: 'REA Complete',
+      question: 'Evidence is saved locally! Ready to build a clean working app from these findings?',
+      folder: folder || 'muse-clone',
+      actions: [
+        { type: 'files', label: 'View Files' },
+        ...(folder || savedProject?.hasIndexHtml ? [{ type: 'preview', label: 'Preview', folder: folder || 'muse-clone' }] : []),
+        {
+          type: 'prompt',
+          label: 'Build Full App',
+          primary: true,
+          prompt: `Build the full app in workspace/${folder ? `${folder.replace(/-app$/, '')}-app` : 'rea-app'} using the concrete REA findings already saved in workspace/${folder || 'rea-evidence'} (do NOT re-inspect the live browser).`,
+        },
+      ],
+    };
+  }
+
+  if (wroteFiles) {
+    const targetFolder = folder || 'muse-clone-app';
+    return {
+      stage: 'Built',
+      question: `Files saved in workspace/${targetFolder}! Want to preview it live or ship it to GitHub & Firebase?`,
+      folder: targetFolder,
+      actions: [
+        { type: 'preview', label: 'Preview', folder: targetFolder },
+        { type: 'prompt', label: 'Push to GitHub', prompt: `Push ${targetFolder} to GitHub as a new private repo named ${targetFolder}.` },
+        { type: 'deploy', label: 'Deploy to Firebase', folder: targetFolder, primary: true },
+      ],
+    };
+  }
+
+  if (listedFirebase) {
+    const targetFolder = folder || 'muse-clone-app';
+    return {
+      stage: 'Ready to Deploy',
+      question: 'Now that you see the existing sites, ready to deploy to a brand-new isolated Hosting site?',
+      folder: targetFolder,
+      actions: [
+        { type: 'deploy', label: 'Open Deploy Center', folder: targetFolder, primary: true },
+      ],
+    };
+  }
+
+  return {
+    stage: 'Next Step',
+    question: 'What would you like to do next?',
+    folder,
+    actions: [
+      { type: 'rea', label: 'Inspect with REA' },
+      { type: 'prompt', label: 'Build an App', prompt: 'Help me plan and build a clean web app in workspace/my-app.' },
+      { type: 'deploy', label: 'Deploy Center', folder: folder || 'muse-clone-app' },
+    ],
+  };
+}
+
 app.post('/api/chat', async (req, res) => {
   const store = readStore();
-  const { conversationId, projectId, message, model } = req.body || {};
+  const { conversationId, projectId, message, model, autoModel } = req.body || {};
 
   if (!store.settings.openRouterApiKey) {
     return res.status(400).json({ error: 'Legg inn din OpenRouter API-nøkkel i Settings først.' });
   }
 
-  const activeModel = model || store.settings.defaultModel;
+  const useAutoModel = autoModel !== undefined ? Boolean(autoModel) : store.settings.autoModel !== false;
+  const routing = useAutoModel ? selectModelForTask(message, store) : null;
+  const activeModel = routing ? routing.model : model || store.settings.defaultModel;
   const project = store.projects.find((p) => p.id === projectId) || store.projects[0];
   const workspaceRoot = project?.path || store.settings.workspacePath || DEFAULT_WORKSPACE;
 
@@ -1061,7 +1233,13 @@ app.post('/api/chat', async (req, res) => {
     for (const id of myApprovals) pendingApprovals.get(id)?.resolve(false);
   });
 
-  sendEvent('conversation', { conversationId: conv.id, title: conv.title });
+  sendEvent('conversation', {
+    conversationId: conv.id,
+    title: conv.title,
+    routedModel: activeModel,
+    routeReason: routing?.reason || null,
+    routeStage: routing?.stage || null,
+  });
 
 function autoDetectReaTarget(text = '') {
   const s = String(text);
@@ -1125,7 +1303,7 @@ function autoDetectReaTarget(text = '') {
   const llmMessages = [
     {
       role: 'system',
-      content: `${store.customizations.globalRules || ''}${reaSkillSuffix}\n\nDu er en kraftig kode- og arbeidsagent med tilgang til brukerens lokale arbeidsområde: ${workspaceRoot}. Bruk verktøyene når brukeren ber deg lese, opprette eller kjøre kode.`,
+      content: `${store.customizations.globalRules || ''}${reaSkillSuffix}\n\nDu er en proaktiv, veiledende kode- og arbeidsagent med tilgang til brukerens lokale arbeidsområde: ${workspaceRoot}. Bruk verktøyene direkte når brukeren ber deg lese, opprette, kjøre kode, pushe til GitHub (github_push) eller deploye isolert til Firebase (firebase_list_sites / firebase_deploy_isolated). Avslutt ALLTID svaret med én kort, naturlig anbefaling om neste steg og spør om brukeren vil at du skal gjøre det.`,
     },
     ...conv.messages.map((m) => ({ role: m.role, content: m.content })),
   ];
@@ -1263,6 +1441,7 @@ function autoDetectReaTarget(text = '') {
 
     const costUsd = estimateCostUsd(activeModel, totalPrompt, totalCompletion);
     const savedProject = saveReaArtifactsFromReply(workspaceRoot, conv.title, finalReply, toolSteps);
+    const nextStep = suggestNextSteps(message, finalReply, toolSteps, savedProject);
 
     const latestStore = readStore();
     const targetConv = latestStore.conversations.find((c) => c.id === conv.id);
@@ -1273,6 +1452,8 @@ function autoDetectReaTarget(text = '') {
         content: finalReply,
         tools: toolSteps,
         savedProject: savedProject || undefined,
+        nextStep,
+        routeReason: routing?.reason || undefined,
         model: activeModel,
         tokens: { prompt: totalPrompt, completion: totalCompletion },
         costUsd,
@@ -1315,6 +1496,9 @@ function autoDetectReaTarget(text = '') {
       costUsd,
       totalCostUsd: latestStore.usage.totalCostUsd,
       savedProject,
+      nextStep,
+      routedModel: activeModel,
+      routeReason: routing?.reason || null,
     });
   } catch (err) {
     sendEvent('error', { message: err.message });

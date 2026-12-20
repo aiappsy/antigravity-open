@@ -116,6 +116,7 @@ export default function App() {
   const [activeConvId, setActiveConvId] = useState(null);
   const [activeProjectId, setActiveProjectId] = useState('default-workspace');
   const [selectedModel, setSelectedModel] = useState('deepseek/deepseek-chat-v3-0324');
+  const [autoModel, setAutoModel] = useState(true);
   const [engine, setEngine] = useState('openrouter'); // 'openhands' | 'openrouter'
   const [approvalMode, setApprovalMode] = useState('ask');
 
@@ -681,6 +682,7 @@ export default function App() {
           projectId: activeProjectId,
           message: text,
           model: selectedModel,
+          autoModel,
         }),
       });
 
@@ -705,6 +707,11 @@ export default function App() {
           const evt = JSON.parse(chunk.slice(6));
           if (evt.type === 'conversation') {
             setActiveConvId(evt.conversationId);
+            if (evt.routedModel) {
+              setStreamingMsg((prev) =>
+                prev ? { ...prev, model: evt.routedModel, routeReason: evt.routeReason } : prev
+              );
+            }
           } else if (evt.type === 'approval_request') {
             // SECURITY (pairs with the server patch): in "Ask" mode the server
             // pauses run_command until this round-trip is answered. Minimal
@@ -1215,7 +1222,51 @@ export default function App() {
                     <div className="prose-ag text-sm text-neutral-800">
                       <ReactMarkdown remarkPlugins={[remarkGfm]}>{m.content}</ReactMarkdown>
                     </div>
-                    {(m.savedProject || m.tools?.some((t) => t.name?.startsWith('rea__'))) && (() => {
+                    {m.nextStep && (
+                      <div className="mt-3 p-3.5 rounded-xl border border-indigo-200 bg-indigo-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="text-xs font-semibold text-neutral-900 flex items-center gap-1.5">
+                            <Sparkles className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                            <span>Next Step · {m.nextStep.stage}</span>
+                          </div>
+                          <div className="text-[11px] text-neutral-600">{m.nextStep.question}</div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          {(m.nextStep.actions || []).map((act, idx) => (
+                            <button
+                              key={`${act.type}_${idx}`}
+                              type="button"
+                              onClick={() => {
+                                if (act.type === 'files') setFilesOpen(true);
+                                else if (act.type === 'preview')
+                                  openInPreview(
+                                    `http://127.0.0.1:3456/preview/${encodeURIComponent(
+                                      act.folder || m.nextStep.folder || 'muse-clone'
+                                    )}/index.html`
+                                  );
+                                else if (act.type === 'preview_live') setPreviewOpen(true);
+                                else if (act.type === 'deploy')
+                                  setDeployFolder(act.folder || m.nextStep.folder || 'muse-clone-app');
+                                else if (act.type === 'rea') {
+                                  setReaOpen(true);
+                                  loadReaStatus();
+                                } else if (act.type === 'prompt' && act.prompt) {
+                                  setInput(act.prompt);
+                                }
+                              }}
+                              className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition ${
+                                act.primary
+                                  ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                                  : 'border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700'
+                              }`}
+                            >
+                              {act.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {!m.nextStep && (m.savedProject || m.tools?.some((t) => t.name?.startsWith('rea__'))) && (() => {
                       const folder = m.savedProject?.folder || (/muse/i.test(m.content || '') ? 'muse-clone' : '');
                       const hasPreview = Boolean(m.savedProject?.hasIndexHtml || folder === 'muse-clone');
                       return (
@@ -1269,8 +1320,13 @@ export default function App() {
                         </div>
                       );
                     })()}
-                    <div className="flex items-center gap-3 text-[11px] text-neutral-400 pt-1">
+                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-neutral-400 pt-1">
                       <span>{m.model?.split('/').pop()}</span>
+                      {m.routeReason && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-100">
+                          {m.routeReason}
+                        </span>
+                      )}
                       {m.costUsd !== undefined && (
                         <span>
                           {formatNok(m.costUsd, nokRate)} (${m.costUsd.toFixed(5)})
@@ -1337,14 +1393,31 @@ export default function App() {
             />
 
             <div className="px-3 pb-2.5 flex items-center justify-between gap-2">
-              {/* Left: Model Dropdown (matching Antigravity's menu) */}
-              <div className="relative" ref={modelMenuRef}>
+              {/* Left: Auto Router Toggle + Model Dropdown */}
+              <div className="relative flex items-center gap-1.5" ref={modelMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setAutoModel((v) => !v)}
+                  className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium border transition ${
+                    autoModel
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-white border-neutral-200 text-neutral-500 hover:bg-neutral-50'
+                  }`}
+                  title={
+                    autoModel
+                      ? 'Auto Model Router ON: automatically picks the cheapest, smartest model for each task'
+                      : 'Auto Model Router OFF: uses your selected model below'
+                  }
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>Auto</span>
+                </button>
                 <button
                   onClick={() => setModelMenuOpen(!modelMenuOpen)}
                   className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-neutral-100/90 hover:bg-neutral-200/70 text-xs font-medium text-neutral-800 transition"
                 >
                   <Cpu className="w-3.5 h-3.5 text-neutral-600" />
-                  <span>{activeModelObj.name}</span>
+                  <span>{autoModel ? 'Auto-routing' : activeModelObj.name}</span>
                   <ChevronDown className="w-3.5 h-3.5 text-neutral-500" />
                 </button>
 
