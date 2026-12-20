@@ -1726,17 +1726,61 @@ app.post('/api/deploy/github', async (req, res) => {
   });
 });
 
+app.get('/api/deploy/firebase/sites', async (req, res) => {
+  const firebaseProjectId = String(req.query.projectId || '').trim();
+  if (!firebaseProjectId || !/^[a-z0-9-]+$/i.test(firebaseProjectId)) {
+    return res.status(400).json({ ok: false, error: 'Invalid Firebase Project ID.' });
+  }
+  const result = await runCli(
+    `firebase hosting:sites:list --project ${firebaseProjectId} --json 2>$null`,
+    DEFAULT_WORKSPACE,
+    20_000
+  );
+  let sites = [];
+  try {
+    const parsed = JSON.parse(result.stdout || '{}');
+    const rawSites = parsed.result?.sites || parsed.result || [];
+    if (Array.isArray(rawSites)) {
+      sites = rawSites.map((s) => ({
+        siteId: (s.name || '').split('/').pop() || s.site || s.id,
+        defaultUrl: s.defaultUrl || '',
+        type: s.type || 'USER_SITE',
+      }));
+    }
+  } catch {}
+  res.json({ ok: true, projectId: firebaseProjectId, sites });
+});
+
 app.post('/api/deploy/firebase', async (req, res) => {
   const store = readStore();
   const folder = String(req.body?.folder || '').trim();
   const firebaseProjectId = String(req.body?.firebaseProjectId || '').trim();
   const publicDir = String(req.body?.publicDir || '.').trim() || '.';
+  const hostingSiteId = String(req.body?.hostingSiteId || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  const allowOverwriteExisting = req.body?.allowOverwriteExisting === true;
 
   if (!folder || !firebaseProjectId) {
     return res.status(400).json({ ok: false, error: 'Project folder and Firebase Project ID are required.' });
   }
   if (!/^[a-z0-9-]+$/i.test(firebaseProjectId)) {
     return res.status(400).json({ ok: false, error: 'Invalid Firebase Project ID.' });
+  }
+  // SAFETY: Never deploy silently to the project's default site where another live app may reside.
+  if (!hostingSiteId) {
+    return res.status(400).json({
+      ok: false,
+      error: 'Enter a dedicated Hosting Site ID (e.g. openmuse-app) so no existing site in this project is overwritten.',
+    });
+  }
+  if (hostingSiteId === firebaseProjectId.toLowerCase() && !allowOverwriteExisting) {
+    return res.status(400).json({
+      ok: false,
+      error: `Refusing to overwrite the default site "${firebaseProjectId}". Pick a unique Site ID (e.g. ${folder}-app) so other apps stay untouched.`,
+    });
   }
 
   const project = store.projects.find((p) => p.id === req.body?.projectId) || store.projects[0];
@@ -1751,9 +1795,48 @@ app.post('/api/deploy/firebase', async (req, res) => {
     return res.status(404).json({ ok: false, error: `Folder not found: ${folder}` });
   }
 
-  // Write firebase.json and .firebaserc if missing
+  // Create dedicated site if it doesn't exist yet (safe no-op check via sites:list)
+  const listRes = await runCli(
+    `firebase hosting:sites:list --project ${firebaseProjectId} --json 2>$null`,
+    targetDir,
+    20_000
+  );
+  let existingSiteIds = [];
+  try {
+    const parsed = JSON.parse(listRes.stdout || '{}');
+    const rawSites = parsed.result?.sites || parsed.result || [];
+    if (Array.isArray(rawSites)) {
+      existingSiteIds = rawSites.map((s) => ((s.name || '').split('/').pop() || s.site || s.id || '').toLowerCase());
+    }
+  } catch {}
+
+  const siteExists = existingSiteIds.includes(hostingSiteId);
+  if (siteExists && !allowOverwriteExisting) {
+    return res.status(409).json({
+      ok: false,
+      code: 'SITE_EXISTS',
+      error: `Site "${hostingSiteId}" already exists in ${firebaseProjectId}. Choose a new unique Site ID — or check "Allow updating existing site" if this is the same app.`,
+    });
+  }
+
+  if (!siteExists) {
+    const createRes = await runCli(
+      `firebase hosting:sites:create ${hostingSiteId} --project ${firebaseProjectId} --non-interactive`,
+      targetDir,
+      30_000
+    );
+    if (!createRes.ok && !/already exists/i.test(createRes.output)) {
+      return res.status(500).json({
+        ok: false,
+        error: `Could not create isolated site "${hostingSiteId}": ${createRes.output}`,
+      });
+    }
+  }
+
+  // Scope firebase.json strictly to this single Hosting site
   const fbConfig = {
     hosting: {
+      site: hostingSiteId,
       public: publicDir,
       ignore: ['firebase.json', '**/.*', '**/node_modules/**'],
       rewrites: [{ source: '**', destination: '/index.html' }],
@@ -1766,14 +1849,15 @@ app.post('/api/deploy/firebase', async (req, res) => {
     'utf8'
   );
 
+  // Deploy ONLY to hosting:<hostingSiteId>
   const result = await runCli(
-    `firebase deploy --only hosting --project ${firebaseProjectId} --non-interactive`,
+    `firebase deploy --only hosting:${hostingSiteId} --project ${firebaseProjectId} --non-interactive`,
     targetDir,
     180_000
   );
 
   const urlMatch = result.output.match(/Hosting URL:\s*(https:\/\/[^\s]+)/i);
-  const hostingUrl = urlMatch ? urlMatch[1] : `https://${firebaseProjectId}.web.app`;
+  const hostingUrl = urlMatch ? urlMatch[1] : `https://${hostingSiteId}.web.app`;
 
   if (!result.ok) {
     return res.status(500).json({ ok: false, error: result.output || 'Firebase deploy failed.' });
@@ -1782,7 +1866,9 @@ app.post('/api/deploy/firebase', async (req, res) => {
   res.json({
     ok: true,
     firebaseProjectId,
+    hostingSiteId,
     hostingUrl,
+    createdNewSite: !siteExists,
     log: result.output,
   });
 });

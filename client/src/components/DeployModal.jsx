@@ -8,7 +8,16 @@ import {
   AlertCircle,
   GitBranch,
   Flame,
+  ShieldCheck,
 } from 'lucide-react';
+
+function cleanSlug(str = '') {
+  return String(str)
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 30);
+}
 
 export default function DeployModal({
   open,
@@ -26,15 +35,22 @@ export default function DeployModal({
   const [ghDeploying, setGhDeploying] = useState(false);
   const [ghResult, setGhResult] = useState(null);
 
-  // Firebase state
+  // Firebase state (multi-site isolated by default)
   const [fbProjectId, setFbProjectId] = useState('');
+  const [hostingSiteId, setHostingSiteId] = useState('');
   const [publicDir, setPublicDir] = useState('.');
+  const [existingSites, setExistingSites] = useState([]);
+  const [loadingSites, setLoadingSites] = useState(false);
+  const [allowOverwrite, setAllowOverwrite] = useState(false);
   const [fbDeploying, setFbDeploying] = useState(false);
   const [fbResult, setFbResult] = useState(null);
 
   useEffect(() => {
     if (folder) {
-      setRepoName(folder.toLowerCase().replace(/[^a-z0-9._-]+/g, '-'));
+      const slug = cleanSlug(folder);
+      setRepoName(slug);
+      setHostingSiteId(slug.endsWith('-app') ? slug : `${slug}-app`);
+      setAllowOverwrite(false);
       setGhResult(null);
       setFbResult(null);
     }
@@ -55,7 +71,29 @@ export default function DeployModal({
       .finally(() => setLoadingStatus(false));
   }, [open]);
 
+  // Fetch existing Hosting sites for the selected Firebase project to prevent overwriting any live app
+  useEffect(() => {
+    if (!open || !fbProjectId) {
+      setExistingSites([]);
+      return;
+    }
+    setLoadingSites(true);
+    setAllowOverwrite(false);
+    fetch(`/api/deploy/firebase/sites?projectId=${encodeURIComponent(fbProjectId)}`)
+      .then((r) => r.json())
+      .then((data) => setExistingSites(data.sites || []))
+      .catch(() => setExistingSites([]))
+      .finally(() => setLoadingSites(false));
+  }, [open, fbProjectId]);
+
   if (!open) return null;
+
+  const normalizedSiteId = cleanSlug(hostingSiteId);
+  const siteExists = existingSites.some(
+    (s) => (s.siteId || '').toLowerCase() === normalizedSiteId
+  );
+  const isDefaultSite = normalizedSiteId && normalizedSiteId === fbProjectId.toLowerCase();
+  const siteBlocked = !normalizedSiteId || ((siteExists || isDefaultSite) && !allowOverwrite);
 
   const handleGithubDeploy = async () => {
     setGhDeploying(true);
@@ -91,11 +129,20 @@ export default function DeployModal({
           folder,
           projectId,
           firebaseProjectId: fbProjectId.trim(),
+          hostingSiteId: normalizedSiteId,
           publicDir: publicDir.trim() || '.',
+          allowOverwriteExisting: allowOverwrite,
         }),
       });
       const data = await res.json();
       setFbResult(data);
+      if (data.ok) {
+        // Refresh sites list
+        fetch(`/api/deploy/firebase/sites?projectId=${encodeURIComponent(fbProjectId)}`)
+          .then((r) => r.json())
+          .then((d) => setExistingSites(d.sites || []))
+          .catch(() => {});
+      }
     } catch (err) {
       setFbResult({ ok: false, error: err.message });
     } finally {
@@ -117,7 +164,7 @@ export default function DeployModal({
                 Deploy — workspace/{folder}
               </div>
               <div className="text-[11px] text-neutral-500">
-                Push to GitHub and deploy live to Firebase Hosting in one click
+                Isolated deploys — never overwrites other apps in your Firebase project
               </div>
             </div>
           </div>
@@ -249,21 +296,27 @@ export default function DeployModal({
             )}
           </div>
 
-          {/* Step 2: Firebase Hosting */}
+          {/* Step 2: Isolated Firebase Multi-Site Hosting */}
           <div className="p-4 rounded-xl border border-neutral-200 bg-neutral-50/60 space-y-3">
             <div className="flex items-center justify-between">
               <div className="font-semibold text-neutral-900 flex items-center gap-2">
                 <Flame className="w-4 h-4 text-amber-500" />
-                2. Deploy Live to Firebase Hosting
+                2. Deploy to Dedicated Firebase Hosting Site
               </div>
-              <span className="text-[10px] text-neutral-400">Uses local firebase CLI</span>
+              <span className="text-[10px] text-emerald-700 font-medium flex items-center gap-1">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                Isolated site mode
+              </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div className="space-y-2">
+              <label className="block text-[11px] font-medium text-neutral-600">
+                Firebase Project
+              </label>
               <select
                 value={fbProjectId}
                 onChange={(e) => setFbProjectId(e.target.value)}
-                className="sm:col-span-2 px-3 py-2 rounded-xl border border-neutral-200 bg-white text-xs"
+                className="w-full px-3 py-2 rounded-xl border border-neutral-200 bg-white text-xs"
               >
                 {(status?.firebase?.projects || []).length === 0 ? (
                   <option value="">No Firebase projects found</option>
@@ -275,28 +328,109 @@ export default function DeployModal({
                   ))
                 )}
               </select>
-              <input
-                type="text"
-                value={publicDir}
-                onChange={(e) => setPublicDir(e.target.value)}
-                placeholder="public dir (.)"
-                title="Public folder to deploy (e.g. . for static index.html, dist for Vite)"
-                className="px-3 py-2 rounded-xl border border-neutral-200 bg-white font-mono text-xs"
-              />
             </div>
 
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] text-neutral-500">
-                Warning: deploys to the selected project&apos;s default Hosting site.
-              </span>
+            {/* Existing sites in this project (so user sees them clearly) */}
+            {fbProjectId && (
+              <div className="text-[11px] text-neutral-500">
+                <span className="font-medium text-neutral-600">Existing sites in {fbProjectId}: </span>
+                {loadingSites ? (
+                  <span>checking...</span>
+                ) : existingSites.length === 0 ? (
+                  <span>none</span>
+                ) : (
+                  <span className="inline-flex flex-wrap gap-1 mt-1">
+                    {existingSites.map((s) => (
+                      <span
+                        key={s.siteId}
+                        className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white border border-neutral-200 text-neutral-600"
+                      >
+                        {s.siteId}
+                      </span>
+                    ))}
+                  </span>
+                )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div className="sm:col-span-2 space-y-1">
+                <label className="block text-[11px] font-medium text-neutral-600">
+                  Dedicated Hosting Site ID (must be globally unique)
+                </label>
+                <input
+                  type="text"
+                  value={hostingSiteId}
+                  onChange={(e) => setHostingSiteId(e.target.value)}
+                  placeholder="openmuse-app"
+                  className="w-full px-3 py-2 rounded-xl border border-neutral-200 bg-white font-mono text-xs focus:outline-none focus:border-neutral-400"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-[11px] font-medium text-neutral-600">
+                  Public Folder
+                </label>
+                <input
+                  type="text"
+                  value={publicDir}
+                  onChange={(e) => setPublicDir(e.target.value)}
+                  placeholder="."
+                  title="e.g. . for static index.html, dist for Vite builds"
+                  className="w-full px-3 py-2 rounded-xl border border-neutral-200 bg-white font-mono text-xs"
+                />
+              </div>
+            </div>
+
+            {/* Live Safety Indicator */}
+            {normalizedSiteId && (
+              <div
+                className={`p-2.5 rounded-xl border text-[11px] ${
+                  siteExists || isDefaultSite
+                    ? 'bg-amber-50 border-amber-200 text-amber-900'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                }`}
+              >
+                {siteExists || isDefaultSite ? (
+                  <div className="space-y-1.5">
+                    <div className="font-medium">
+                      ⚠ Site <code className="font-mono">{normalizedSiteId}</code> already exists in{' '}
+                      {fbProjectId}.
+                    </div>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={allowOverwrite}
+                        onChange={(e) => setAllowOverwrite(e.target.checked)}
+                      />
+                      <span>I confirm this is the SAME app and I want to update it</span>
+                    </label>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-600" />
+                    <span>
+                      <strong>Safe:</strong> creates isolated site{' '}
+                      <code className="font-mono">https://{normalizedSiteId}.web.app</code> — other apps in{' '}
+                      {fbProjectId} will NOT be touched.
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex justify-end">
               <button
                 type="button"
                 onClick={handleFirebaseDeploy}
-                disabled={fbDeploying || !fbProjectId}
-                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-white font-medium flex items-center gap-1.5 shrink-0"
+                disabled={fbDeploying || !fbProjectId || siteBlocked}
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white font-medium flex items-center gap-1.5 shrink-0"
               >
                 {fbDeploying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
-                {fbDeploying ? 'Deploying...' : 'Deploy Live'}
+                {fbDeploying
+                  ? `Deploying to ${normalizedSiteId}...`
+                  : siteExists
+                    ? `Update ${normalizedSiteId}`
+                    : `Create & Deploy ${normalizedSiteId || 'Site'}`}
               </button>
             </div>
 
@@ -317,7 +451,7 @@ export default function DeployModal({
                   <div>
                     {fbResult.ok ? (
                       <>
-                        <strong>Live!</strong>{' '}
+                        <strong>Live (isolated)!</strong>{' '}
                         <a
                           href={fbResult.hostingUrl}
                           target="_blank"
