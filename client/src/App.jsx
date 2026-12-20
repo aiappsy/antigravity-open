@@ -5,6 +5,7 @@ import { maxEventId, summarizeEvents } from './lib/openhandsEvents.js';
 import ReaModal from './components/ReaModal.jsx';
 import FilesModal from './components/FilesModal.jsx';
 import PreviewPane from './components/PreviewPane.jsx';
+import DeployModal from './components/DeployModal.jsx';
 import {
   Plus,
   SearchCode,
@@ -145,6 +146,7 @@ export default function App() {
   const [previewUrl, setPreviewUrl] = useState('http://127.0.0.1:3456/preview/muse-clone/index.html');
   const [previewWidth, setPreviewWidth] = useState(500);
   const [savedApps, setSavedApps] = useState([]);
+  const [deployFolder, setDeployFolder] = useState(null);
 
   const loadSavedApps = async (projId) => {
     try {
@@ -1170,6 +1172,13 @@ export default function App() {
                             )}
                             <button
                               type="button"
+                              onClick={() => setDeployFolder(appItem.folder)}
+                              className="px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-xs font-medium text-emerald-800"
+                            >
+                              Deploy
+                            </button>
+                            <button
+                              type="button"
                               onClick={() =>
                                 setInput(
                                   `Build the full app in workspace/${appItem.folder}-app using the saved files in workspace/${appItem.folder} (do NOT re-inspect the live browser).`
@@ -2192,6 +2201,13 @@ export default function App() {
         open={filesOpen}
         onClose={() => setFilesOpen(false)}
         projectId={activeProjectId}
+      />
+      <DeployModal
+        open={Boolean(deployFolder)}
+        onClose={() => setDeployFolder(null)}
+        folder={deployFolder}
+        projectId={activeProjectId}
+        onOpenPreview={(url) => openInPreview(url)}
       />
       <ReaModal
         open={reaOpen}

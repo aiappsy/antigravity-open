@@ -1592,6 +1592,201 @@ app.post('/api/workspace/open', (req, res) => {
   }
 });
 
+// ---------- Deploy Center (GitHub + Firebase Hosting via local authenticated CLIs) ----------
+function runCli(command, cwd, timeoutMs = 120_000) {
+  return new Promise((resolve) => {
+    exec(
+      command,
+      {
+        cwd,
+        shell: process.platform === 'win32' ? 'powershell.exe' : '/bin/bash',
+        timeout: timeoutMs,
+        maxBuffer: 4 * 1024 * 1024,
+      },
+      (err, stdout, stderr) => {
+        resolve({
+          ok: !err,
+          code: err ? err.code || 1 : 0,
+          stdout: (stdout || '').trim(),
+          stderr: (stderr || '').trim(),
+          output: `${stdout || ''}\n${stderr || ''}`.trim(),
+        });
+      }
+    );
+  });
+}
+
+app.get('/api/deploy/status', async (req, res) => {
+  const [ghAuth, fbList] = await Promise.all([
+    runCli('gh auth status 2>&1', DEFAULT_WORKSPACE, 10_000),
+    runCli('firebase projects:list --json 2>$null', DEFAULT_WORKSPACE, 15_000),
+  ]);
+
+  let ghUser = null;
+  const userMatch = ghAuth.output.match(/Logged in to github\.com account ([A-Za-z0-9_-]+)/i);
+  if (userMatch) ghUser = userMatch[1];
+
+  let firebaseProjects = [];
+  let firebaseOk = false;
+  try {
+    const parsed = JSON.parse(fbList.stdout || '{}');
+    if (Array.isArray(parsed.result)) {
+      firebaseOk = true;
+      firebaseProjects = parsed.result.map((p) => ({
+        projectId: p.projectId,
+        displayName: p.displayName || p.projectId,
+      }));
+    }
+  } catch {
+    firebaseOk = false;
+  }
+
+  res.json({
+    github: {
+      connected: Boolean(ghUser) || ghAuth.ok,
+      account: ghUser,
+    },
+    firebase: {
+      connected: firebaseOk,
+      projects: firebaseProjects,
+    },
+    rea: {
+      connected: reaManager.connected,
+      activeToolCount: reaManager.getFilteredTools(readStore().settings.reaCategory || 'web').length,
+    },
+  });
+});
+
+app.post('/api/deploy/github', async (req, res) => {
+  const store = readStore();
+  const folder = String(req.body?.folder || '').trim();
+  const repoName = String(req.body?.repoName || folder)
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  const isPrivate = req.body?.visibility !== 'public';
+
+  if (!folder || !repoName) {
+    return res.status(400).json({ ok: false, error: 'Project folder and repo name are required.' });
+  }
+
+  const project = store.projects.find((p) => p.id === req.body?.projectId) || store.projects[0];
+  const root = project?.path || store.settings.workspacePath || DEFAULT_WORKSPACE;
+  let targetDir;
+  try {
+    targetDir = safeResolve(root, folder);
+  } catch (err) {
+    return res.status(403).json({ ok: false, error: err.message });
+  }
+  if (!fs.existsSync(targetDir)) {
+    return res.status(404).json({ ok: false, error: `Folder not found: ${folder}` });
+  }
+
+  // Ensure safe .gitignore
+  const giPath = path.join(targetDir, '.gitignore');
+  if (!fs.existsSync(giPath)) {
+    fs.writeFileSync(giPath, 'node_modules/\n.env\n.env.local\ndist/\n*.log\n', 'utf8');
+  }
+
+  // Init git if needed
+  if (!fs.existsSync(path.join(targetDir, '.git'))) {
+    await runCli('git init -b main', targetDir, 15_000);
+  }
+  await runCli('git add .', targetDir, 20_000);
+  await runCli(`git commit -m "Deploy ${repoName} from Antigravity Open"`, targetDir, 20_000);
+
+  // Check if remote origin already exists
+  const remoteCheck = await runCli('git remote get-url origin', targetDir, 10_000);
+  let result;
+  let repoUrl = '';
+  if (remoteCheck.ok && remoteCheck.stdout) {
+    repoUrl = remoteCheck.stdout.replace(/\.git$/, '');
+    result = await runCli('git push -u origin main', targetDir, 60_000);
+  } else {
+    const visFlag = isPrivate ? '--private' : '--public';
+    result = await runCli(
+      `gh repo create ${repoName} ${visFlag} --source=. --remote=origin --push`,
+      targetDir,
+      60_000
+    );
+    const urlMatch = result.output.match(/https:\/\/github\.com\/[^\s]+/i);
+    repoUrl = urlMatch ? urlMatch[0].replace(/\.git$/, '') : '';
+  }
+
+  if (!result.ok && !/Everything up-to-date/i.test(result.output)) {
+    return res.status(500).json({ ok: false, error: result.output || 'GitHub push failed.' });
+  }
+
+  res.json({
+    ok: true,
+    repoName,
+    repoUrl: repoUrl || `https://github.com/${repoName}`,
+    visibility: isPrivate ? 'private' : 'public',
+    log: result.output,
+  });
+});
+
+app.post('/api/deploy/firebase', async (req, res) => {
+  const store = readStore();
+  const folder = String(req.body?.folder || '').trim();
+  const firebaseProjectId = String(req.body?.firebaseProjectId || '').trim();
+  const publicDir = String(req.body?.publicDir || '.').trim() || '.';
+
+  if (!folder || !firebaseProjectId) {
+    return res.status(400).json({ ok: false, error: 'Project folder and Firebase Project ID are required.' });
+  }
+  if (!/^[a-z0-9-]+$/i.test(firebaseProjectId)) {
+    return res.status(400).json({ ok: false, error: 'Invalid Firebase Project ID.' });
+  }
+
+  const project = store.projects.find((p) => p.id === req.body?.projectId) || store.projects[0];
+  const root = project?.path || store.settings.workspacePath || DEFAULT_WORKSPACE;
+  let targetDir;
+  try {
+    targetDir = safeResolve(root, folder);
+  } catch (err) {
+    return res.status(403).json({ ok: false, error: err.message });
+  }
+  if (!fs.existsSync(targetDir)) {
+    return res.status(404).json({ ok: false, error: `Folder not found: ${folder}` });
+  }
+
+  // Write firebase.json and .firebaserc if missing
+  const fbConfig = {
+    hosting: {
+      public: publicDir,
+      ignore: ['firebase.json', '**/.*', '**/node_modules/**'],
+      rewrites: [{ source: '**', destination: '/index.html' }],
+    },
+  };
+  fs.writeFileSync(path.join(targetDir, 'firebase.json'), JSON.stringify(fbConfig, null, 2), 'utf8');
+  fs.writeFileSync(
+    path.join(targetDir, '.firebaserc'),
+    JSON.stringify({ projects: { default: firebaseProjectId } }, null, 2),
+    'utf8'
+  );
+
+  const result = await runCli(
+    `firebase deploy --only hosting --project ${firebaseProjectId} --non-interactive`,
+    targetDir,
+    180_000
+  );
+
+  const urlMatch = result.output.match(/Hosting URL:\s*(https:\/\/[^\s]+)/i);
+  const hostingUrl = urlMatch ? urlMatch[1] : `https://${firebaseProjectId}.web.app`;
+
+  if (!result.ok) {
+    return res.status(500).json({ ok: false, error: result.output || 'Firebase deploy failed.' });
+  }
+
+  res.json({
+    ok: true,
+    firebaseProjectId,
+    hostingUrl,
+    log: result.output,
+  });
+});
+
 // ---------- Saved REA Projects (auto-shown on home screen) ----------
 app.get('/api/workspace/saved-apps', (req, res) => {
   const store = readStore();
