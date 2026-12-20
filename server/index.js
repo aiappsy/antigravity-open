@@ -1063,9 +1063,57 @@ app.post('/api/chat', async (req, res) => {
 
   sendEvent('conversation', { conversationId: conv.id, title: conv.title });
 
-  const reaActive = reaManager.connected && store.settings.reaEnabled !== false;
-  const reaCategory = store.settings.reaCategory || 'web';
-  const cdpInfo = reaActive ? await reaManager.checkDebugBrowser() : { running: false };
+function autoDetectReaTarget(text = '') {
+  const s = String(text);
+  const urlMatch = s.match(/https?:\/\/[^\s"'<>]+/i);
+  if (urlMatch) {
+    return { category: 'web', targetUrl: urlMatch[0], reason: 'detected URL' };
+  }
+  if (/\.apk\b|\bandroid\b|\bapks?\b/i.test(s)) {
+    return { category: 'android', targetUrl: null, reason: 'detected Android/APK target' };
+  }
+  if (/\.asar\b|\belectron\b|\bnode_modules\b|\b\.js\b/i.test(s)) {
+    return { category: 'js', targetUrl: null, reason: 'detected Electron/JS target' };
+  }
+  if (/\.(exe|dll|so|dylib|bin|elf)\b|\bbinary\b|\bnative\b/i.test(s)) {
+    return { category: 'native', targetUrl: null, reason: 'detected native binary target' };
+  }
+  return null;
+}
+
+  let reaCategory = store.settings.reaCategory || 'web';
+  let reaActive = reaManager.connected && store.settings.reaEnabled !== false;
+  const detected = autoDetectReaTarget(message);
+  let cdpInfo = { running: false };
+
+  if (reaActive && detected) {
+    // Automatically pick the right REA tool category so the user never has to switch manually
+    reaCategory = detected.category;
+    if (detected.targetUrl && /rea|inspect|reverse|clone|capture|analyz/i.test(message || '')) {
+      cdpInfo = await reaManager.checkDebugBrowser();
+      if (!cdpInfo.running) {
+        sendEvent('tool_start', {
+          id: `auto_cdp_${Date.now()}`,
+          name: 'auto_launch_debug_browser',
+          args: { url: detected.targetUrl, reason: detected.reason },
+        });
+        cdpInfo = await reaManager.launchDebugBrowser(detected.targetUrl).catch(() => ({ running: false }));
+        sendEvent('tool_done', {
+          id: `auto_cdp_${Date.now()}`,
+          name: 'auto_launch_debug_browser',
+          args: { url: detected.targetUrl },
+          result: cdpInfo.running
+            ? `Chrome/Edge debug browser ready at ${cdpInfo.url} (${cdpInfo.tabs?.length || 0} tab(s))`
+            : 'Could not auto-launch debug browser.',
+        });
+      }
+    } else if (reaCategory === 'web') {
+      cdpInfo = await reaManager.checkDebugBrowser();
+    }
+  } else if (reaActive) {
+    cdpInfo = await reaManager.checkDebugBrowser();
+  }
+
   const reaSkillSuffix =
     reaActive && store.settings.reaSkillEnabled !== false
       ? reaManager.getSkillPrompt(store.settings.reaPath, reaCategory, cdpInfo.running)
