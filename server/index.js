@@ -822,6 +822,53 @@ const AGENT_TOOLS = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'github_push',
+      description: 'Initialize git if needed, commit, and create/push a project subfolder to GitHub using the authenticated gh CLI.',
+      parameters: {
+        type: 'object',
+        properties: {
+          folder: { type: 'string', description: 'Subfolder name inside workspace (e.g. muse-clone-app)' },
+          repoName: { type: 'string', description: 'GitHub repository name to create or push to' },
+          visibility: { type: 'string', enum: ['private', 'public'], description: 'Repo visibility for new repos (default private)' },
+        },
+        required: ['folder', 'repoName'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'firebase_list_sites',
+      description: 'List existing Firebase Hosting sites in a project so you never overwrite another live app.',
+      parameters: {
+        type: 'object',
+        properties: {
+          firebaseProjectId: { type: 'string', description: 'Firebase project ID (e.g. bizmaster-abfed)' },
+        },
+        required: ['firebaseProjectId'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'firebase_deploy_isolated',
+      description: 'Safely deploy a project subfolder to its OWN dedicated Firebase Hosting site (creates the site if new; refuses to overwrite any existing or default site).',
+      parameters: {
+        type: 'object',
+        properties: {
+          folder: { type: 'string', description: 'Subfolder name inside workspace (e.g. muse-clone-app)' },
+          firebaseProjectId: { type: 'string', description: 'Firebase project ID (e.g. bizmaster-abfed)' },
+          hostingSiteId: { type: 'string', description: 'Unique dedicated Hosting site ID (e.g. openmuse-app) — must NOT match any existing app site' },
+          publicDir: { type: 'string', description: 'Public directory inside folder (default ".")' },
+        },
+        required: ['folder', 'firebaseProjectId', 'hostingSiteId'],
+      },
+    },
+  },
 ];
 
 // path.relative() is boundary-aware (so /work does not admit /work-evil) and is
@@ -834,6 +881,50 @@ function safeResolve(workspaceRoot, relativePath = '') {
     throw new Error('Tilgang nektet: filen ligger utenfor aktivt arbeidsområde.');
   }
   return resolved;
+}
+
+async function executeDeployTool(fnName, args, workspaceRoot, projectId) {
+  const port = process.env.PORT || 3456;
+  const base = `http://127.0.0.1:${port}`;
+  if (fnName === 'github_push') {
+    const r = await fetch(`${base}/api/deploy/github`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        projectId,
+        folder: args.folder,
+        repoName: args.repoName,
+        visibility: args.visibility || 'private',
+      }),
+    });
+    const d = await r.json();
+    return d.ok ? `Pushed to GitHub: ${d.repoUrl} (${d.visibility})` : `GitHub push failed: ${d.error}`;
+  }
+  if (fnName === 'firebase_list_sites') {
+    const r = await fetch(`${base}/api/deploy/firebase/sites?projectId=${encodeURIComponent(args.firebaseProjectId || '')}`);
+    const d = await r.json();
+    if (!d.ok) return `Could not list Firebase sites: ${d.error}`;
+    return `Existing sites in ${d.projectId}:\n${(d.sites || []).map((s) => `- ${s.siteId} (${s.type})`).join('\n') || '(none)'}`;
+  }
+  if (fnName === 'firebase_deploy_isolated') {
+    const r = await fetch(`${base}/api/deploy/firebase`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        projectId,
+        folder: args.folder,
+        firebaseProjectId: args.firebaseProjectId,
+        hostingSiteId: args.hostingSiteId,
+        publicDir: args.publicDir || '.',
+        allowOverwriteExisting: false,
+      }),
+    });
+    const d = await r.json();
+    return d.ok
+      ? `Deployed safely to isolated site: ${d.hostingUrl} (project: ${d.firebaseProjectId}, site: ${d.hostingSiteId})`
+      : `Firebase deploy blocked/failed: ${d.error}`;
+  }
+  return `Unknown deploy tool: ${fnName}`;
 }
 
 async function executeLocalTool(name, args, workspaceRoot) {
@@ -1050,6 +1141,15 @@ app.post('/api/chat', async (req, res) => {
                 : 'REA-verktøykall ble ikke godkjent av brukeren.';
             } else {
               result = await reaManager.callTool(fnName, parsedArgs).catch((e) => `REA-feil: ${e.message}`);
+            }
+          } else if (['github_push', 'firebase_list_sites', 'firebase_deploy_isolated'].includes(fnName)) {
+            if (fnName !== 'firebase_list_sites' && store.settings.approvalMode === 'ask') {
+              const approved = await requestApproval(sendEvent, fnName, parsedArgs, (id) => myApprovals.add(id));
+              result = approved
+                ? await executeDeployTool(fnName, parsedArgs, workspaceRoot, project?.id)
+                : 'Deployment action was not approved by the user.';
+            } else {
+              result = await executeDeployTool(fnName, parsedArgs, workspaceRoot, project?.id);
             }
           } else if (fnName === 'run_command' && store.settings.approvalMode === 'ask') {
             const approved = await requestApproval(sendEvent, fnName, parsedArgs, (id) => myApprovals.add(id));
