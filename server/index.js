@@ -3,8 +3,10 @@ const fs = require('fs');
 const path = require('path');
 const { exec } = require('child_process');
 const { ReaManager } = require('./reaManager');
+const { TregManager } = require('./tregManager');
 
 const reaManager = new ReaManager();
+const tregManager = new TregManager();
 
 const app = express();
 const PORT = process.env.PORT || 3456;
@@ -1076,6 +1078,7 @@ function selectModelForTask(message = '', store) {
 function suggestNextSteps(message = '', finalReply = '', toolSteps = [], savedProject = null) {
   const toolNames = toolSteps.map((t) => t.name || '');
   const usedRea = toolNames.some((n) => n.startsWith('rea__'));
+  const usedTreg = toolNames.some((n) => n.startsWith('treg__'));
   const wroteFiles = toolNames.includes('write_file');
   const pushedGithub = toolNames.includes('github_push');
   const deployedFirebase = toolNames.includes('firebase_deploy_isolated');
@@ -1118,6 +1121,18 @@ function suggestNextSteps(message = '', finalReply = '', toolSteps = [], savedPr
       actions: [
         { type: 'prompt', label: 'Check Firebase Sites', prompt: 'List all existing Firebase Hosting sites in bizmaster-abfed so we pick a safe new site ID.' },
         { type: 'deploy', label: 'Open Deploy Center', folder: folder || 'muse-clone-app' },
+      ],
+    };
+  }
+
+  if (usedTreg && !usedRea && !wroteFiles) {
+    return {
+      stage: 'Treg Data Ready',
+      question: 'Live data fetched via Treg! Would you like to save it or build a UI/dashboard around it?',
+      folder: folder || 'treg-app',
+      actions: [
+        { type: 'files', label: 'View Files' },
+        { type: 'prompt', label: 'Build Dashboard', primary: true, prompt: 'Build a clean interactive web app in workspace/treg-app using the Treg data we just fetched (do NOT re-call paid Treg tools).' },
       ],
     };
   }
@@ -1296,14 +1311,21 @@ function autoDetectReaTarget(text = '') {
     reaActive && store.settings.reaSkillEnabled !== false
       ? reaManager.getSkillPrompt(store.settings.reaPath, reaCategory, cdpInfo.running)
       : '';
-  const activeTools = reaActive
-    ? [...AGENT_TOOLS, ...reaManager.getOpenAiToolDefinitions(reaCategory)]
-    : AGENT_TOOLS;
+  const tregActive = tregManager.getStatus(store.settings).enabled;
+  const tregSkillSuffix =
+    tregActive && store.settings.tregSkillEnabled !== false
+      ? await tregManager.getSkillPrompt(store.settings)
+      : '';
+  const activeTools = [
+    ...AGENT_TOOLS,
+    ...(reaActive ? reaManager.getOpenAiToolDefinitions(reaCategory) : []),
+    ...(tregActive ? tregManager.getToolDefinitions() : []),
+  ];
 
   const llmMessages = [
     {
       role: 'system',
-      content: `${store.customizations.globalRules || ''}${reaSkillSuffix}\n\nDu er en proaktiv, veiledende kode- og arbeidsagent med tilgang til brukerens lokale arbeidsområde: ${workspaceRoot}. Bruk verktøyene direkte når brukeren ber deg lese, opprette, kjøre kode, pushe til GitHub (github_push) eller deploye isolert til Firebase (firebase_list_sites / firebase_deploy_isolated). Avslutt ALLTID svaret med én kort, naturlig anbefaling om neste steg og spør om brukeren vil at du skal gjøre det.`,
+      content: `${store.customizations.globalRules || ''}${reaSkillSuffix}${tregSkillSuffix}\n\nDu er en proaktiv, veiledende kode- og arbeidsagent med tilgang til brukerens lokale arbeidsområde: ${workspaceRoot}. Bruk verktøyene direkte når brukeren ber deg lese, opprette, kjøre kode, pushe til GitHub (github_push) eller deploye isolert til Firebase (firebase_list_sites / firebase_deploy_isolated). Avslutt ALLTID svaret med én kort, naturlig anbefaling om neste steg og spør om brukeren vil at du skal gjøre det.`,
     },
     ...conv.messages.map((m) => ({ role: m.role, content: m.content })),
   ];
@@ -1359,7 +1381,17 @@ function autoDetectReaTarget(text = '') {
           }
           sendEvent('tool_start', { id: tc.id, name: fnName, args: parsedArgs });
           let result;
-          if (reaManager.isReaTool(fnName)) {
+          if (tregManager.isTregTool(fnName)) {
+            // In Ask mode, pause paid treg__call invocations for confirmation
+            if (fnName === 'treg__call' && store.settings.approvalMode === 'ask') {
+              const approved = await requestApproval(sendEvent, fnName, parsedArgs, (id) => myApprovals.add(id));
+              result = approved
+                ? await tregManager.callTool(fnName, parsedArgs, store.settings, workspaceRoot).catch((e) => `Treg error: ${e.message}`)
+                : 'Treg tool call was not approved by the user.';
+            } else {
+              result = await tregManager.callTool(fnName, parsedArgs, store.settings, workspaceRoot).catch((e) => `Treg error: ${e.message}`);
+            }
+          } else if (reaManager.isReaTool(fnName)) {
             if (store.settings.approvalMode === 'ask') {
               const approved = await requestApproval(sendEvent, fnName, parsedArgs, (id) => myApprovals.add(id));
               result = approved
@@ -1741,6 +1773,50 @@ app.post('/api/antigravity/sync-rules', (req, res) => {
   store.customizations.globalRules = rules;
   writeStore(store);
   res.json({ ok: true, length: rules.length, globalRules: rules });
+});
+
+// ---------- Treg (treg.to / aiappsy/treg) Tool Catalog Integration ----------
+app.get('/api/treg/status', (req, res) => {
+  const store = readStore();
+  res.json(tregManager.getStatus(store.settings));
+});
+
+app.post('/api/treg/settings', (req, res) => {
+  const store = readStore();
+  const { tregBaseUrl, tregToken, tregEnabled, tregSkillEnabled } = req.body || {};
+  if (typeof tregBaseUrl === 'string' && tregBaseUrl.trim()) {
+    store.settings.tregBaseUrl = tregBaseUrl.trim().replace(/\/+$/, '');
+  }
+  if (tregToken !== undefined && tregToken !== '__KEEP__') {
+    store.settings.tregToken = String(tregToken || '').trim();
+  }
+  if (tregEnabled !== undefined) store.settings.tregEnabled = Boolean(tregEnabled);
+  if (tregSkillEnabled !== undefined) store.settings.tregSkillEnabled = Boolean(tregSkillEnabled);
+  writeStore(store);
+  res.json(tregManager.getStatus(store.settings));
+});
+
+app.post('/api/treg/test', async (req, res) => {
+  const store = readStore();
+  const settings = {
+    ...store.settings,
+    tregBaseUrl: (req.body?.tregBaseUrl || '').trim() || store.settings.tregBaseUrl,
+    tregToken: (req.body?.tregToken || '').trim() || store.settings.tregToken,
+  };
+  const result = await tregManager.testConnection(settings);
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.get('/api/treg/search', async (req, res) => {
+  const store = readStore();
+  const q = String(req.query.q || '').trim();
+  if (!q) return res.json({ ok: true, raw: '' });
+  try {
+    const raw = await tregManager.searchCatalog(store.settings, q, Number(req.query.limit) || 10);
+    res.json({ ok: true, query: q, raw });
+  } catch (err) {
+    res.status(502).json({ ok: false, error: err.message });
+  }
 });
 
 // ---------- REA (Reverse Engineer Anything) MCP Integration ----------

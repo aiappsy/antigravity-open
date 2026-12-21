@@ -6,10 +6,12 @@ import ReaModal from './components/ReaModal.jsx';
 import FilesModal from './components/FilesModal.jsx';
 import PreviewPane from './components/PreviewPane.jsx';
 import DeployModal from './components/DeployModal.jsx';
+import TregModal from './components/TregModal.jsx';
 import {
   Plus,
   SearchCode,
   PanelRight,
+  Wrench,
   SlidersHorizontal,
   Folder,
   Settings,
@@ -73,7 +75,16 @@ function ToolCard({ tool }) {
                 REA
               </span>
             )}
-            {tool.name?.startsWith('rea__') ? tool.name.slice(5) : tool.name}
+            {tool.name?.startsWith('treg__') && (
+              <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold uppercase tracking-wide">
+                TREG
+              </span>
+            )}
+            {tool.name?.startsWith('rea__')
+              ? tool.name.slice(5)
+              : tool.name?.startsWith('treg__')
+                ? tool.name.slice(6)
+                : tool.name}
           </span>
           <span className="text-neutral-500 truncate">
             {tool.args?.relativePath || tool.args?.command || tool.args?.subpath || ''}
@@ -148,6 +159,15 @@ export default function App() {
   const [previewWidth, setPreviewWidth] = useState(500);
   const [savedApps, setSavedApps] = useState([]);
   const [deployFolder, setDeployFolder] = useState(null);
+  const [tregOpen, setTregOpen] = useState(false);
+  const [tregStatus, setTregStatus] = useState(null);
+
+  const loadTregStatus = async () => {
+    try {
+      const r = await fetch('/api/treg/status').then((res) => res.json());
+      setTregStatus(r);
+    } catch {}
+  };
 
   const loadSavedApps = async (projId) => {
     try {
@@ -471,6 +491,7 @@ export default function App() {
     loadState();
     checkOpenHands();
     loadReaStatus();
+    loadTregStatus();
     loadSavedApps();
     const interval = setInterval(checkOpenHands, 15000);
     return () => clearInterval(interval);
@@ -845,6 +866,26 @@ export default function App() {
                   <span
                     className={`w-2 h-2 rounded-full ${
                       reaStatus?.connected ? 'bg-emerald-500' : 'bg-neutral-300'
+                    }`}
+                  />
+                </span>
+              </button>
+              <button
+                onClick={() => {
+                  setTregOpen(true);
+                  loadTregStatus();
+                }}
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-sm text-neutral-700 hover:bg-neutral-200/60 transition"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Wrench className="w-4 h-4 text-amber-600" />
+                  <span>Treg Tools</span>
+                </span>
+                <span className="flex items-center gap-1.5 text-[10px] font-medium text-neutral-500">
+                  {tregStatus?.enabled ? '5' : ''}
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      tregStatus?.enabled ? 'bg-emerald-500' : 'bg-neutral-300'
                     }`}
                   />
                 </span>
@@ -2281,6 +2322,17 @@ export default function App() {
         folder={deployFolder}
         projectId={activeProjectId}
         onOpenPreview={(url) => openInPreview(url)}
+      />
+      <TregModal
+        open={tregOpen}
+        onClose={() => setTregOpen(false)}
+        tregStatus={tregStatus}
+        onRefreshStatus={loadTregStatus}
+        onUsePrompt={(prompt) => {
+          setInput(prompt);
+          setTregOpen(false);
+          setEngine('openrouter');
+        }}
       />
       <ReaModal
         open={reaOpen}
