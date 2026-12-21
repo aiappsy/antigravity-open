@@ -1019,6 +1019,81 @@ function pickAvailableModel(store, candidates, fallback) {
   return fallback;
 }
 
+const APP_ARCHITECT_PLAYBOOK = `
+--- App Architect Playbook (How to choose between AI Model, REA, and Treg Tools) ---
+Before building or editing an app, briefly advise the user on the smartest, lowest-cost approach:
+1. **Build Directly with AI Model** (cheapest & fastest): Best for greenfield apps, custom UIs, React/Vite/Node/Firebase code, dashboards, refactors, debugging, and GitHub/Firebase deploys.
+2. **Reverse-Engineer with REA** (evidence first): Recommend REA ONLY when the goal references an existing live website (https://...), Electron/JS app (.asar), Android APK (.apk), or native binary (.exe/.dll) — to recover real structure, routes, and client-side behavior with concrete evidence before rebuilding cleanly.
+3. **Use Treg Tools** (live records & real media): Recommend Treg (treg__catalog_search -> treg__catalog_get -> treg__call) when the app needs structured live external data (leads, people, emails, local businesses, SEO/backlinks, rankings, social posts, reviews, ads, hard-to-scrape sites) or real AI media generation (image/video/voice/music). Always check the price first.
+4. **Combine them when appropriate** (e.g. REA to study a reference UX -> Treg to power live data/media -> AI model to build, preview, push to GitHub, and deploy isolated to Firebase).
+Always note if a recommended tool (REA or Treg) is currently disconnected so the user can enable it in one click.
+`;
+
+function selectStrategyForTask(message = '', reaConnected = false, tregEnabled = false) {
+  const t = String(message).toLowerCase();
+  const hasUrl = /https?:\/\/[^\s"'<>]+/i.test(message);
+  const wantsRea =
+    hasUrl ||
+    /(rea__|reverse.?engineer|clone|copy feature|like muse|how does .+ work|inspect|\.apk\b|\.asar\b|\.exe\b|\.dll\b|electron|binary)/.test(t);
+  const wantsTreg =
+    /(treg|backlink|seo|keyword|ranking|traffic|lead|work email|phone number|local business|plumber|restaurant|linkedin|instagram|tiktok|youtube|reddit|meta ads|scrape|generate image|generate video|voiceover|tts|music|ugc)/.test(t);
+
+  const missing = [];
+  if (wantsRea && !reaConnected) missing.push('REA MCP is not connected (click REA -> Connect REA)');
+  if (wantsTreg && !tregEnabled) missing.push('Treg Tools token is not active (click Treg Tools -> Save token)');
+
+  if (wantsRea && wantsTreg) {
+    return {
+      primary: 'hybrid',
+      label: 'REA + Treg + AI',
+      reason: 'Uses REA to recover the reference structure/UX, Treg for live external data or media, and an AI model to build & deploy.',
+      steps: [
+        'Inspect the reference target with REA (auto-saves full evidence to workspace/rea-evidence/).',
+        'Search Treg catalog for the live data/media APIs you need and check per-call pricing.',
+        'Build the clean app with DeepSeek V3, preview in the right pane, then push to GitHub & deploy isolated to Firebase.',
+      ],
+      missing,
+    };
+  }
+  if (wantsRea) {
+    return {
+      primary: 'rea',
+      label: 'REA + AI Build',
+      reason: 'References an existing app/site/binary — inspect real evidence with REA first instead of guessing, then rebuild cleanly.',
+      steps: [
+        'Auto-detect target type (Web / Electron JS / Android / Native) and run REA inspection.',
+        'Review saved files & evidence in workspace/ (use Gemini 2.5 Flash Lite for large scans).',
+        'Build the clean version with DeepSeek V3, preview beside chat, and deploy isolated to Firebase.',
+      ],
+      missing,
+    };
+  }
+  if (wantsTreg) {
+    return {
+      primary: 'treg',
+      label: 'Treg Tools + AI',
+      reason: 'Needs live structured data or real AI media generation — Treg replaces expensive monthly subscriptions with pay-per-call APIs.',
+      steps: [
+        'Search Treg catalog (treg__catalog_search) to find the right endpoint and read its price.',
+        'Approve and invoke treg__call (results auto-save to workspace/treg-results/).',
+        'Use DeepSeek V3 to turn those real records or media into a working app or dashboard.',
+      ],
+      missing,
+    };
+  }
+  return {
+    primary: 'ai',
+    label: 'AI Model Direct',
+    reason: 'Greenfield code, UI, logic, debugging, or deployment — fastest and cheapest to build directly with an AI model.',
+    steps: [
+      'Plan the minimal clean architecture and core views.',
+      'Build & iterate with DeepSeek V3 while previewing live in the right-side pane.',
+      'Push to GitHub and deploy to an isolated Firebase Hosting site when ready.',
+    ],
+    missing,
+  };
+}
+
 function selectModelForTask(message = '', store) {
   const t = String(message).toLowerCase();
 
@@ -1248,12 +1323,16 @@ app.post('/api/chat', async (req, res) => {
     for (const id of myApprovals) pendingApprovals.get(id)?.resolve(false);
   });
 
+  const tregStatusNow = tregManager.getStatus(store.settings);
+  const strategy = selectStrategyForTask(message, reaManager.connected, tregStatusNow.enabled);
+
   sendEvent('conversation', {
     conversationId: conv.id,
     title: conv.title,
     routedModel: activeModel,
     routeReason: routing?.reason || null,
     routeStage: routing?.stage || null,
+    strategy,
   });
 
 function autoDetectReaTarget(text = '') {
@@ -1325,7 +1404,7 @@ function autoDetectReaTarget(text = '') {
   const llmMessages = [
     {
       role: 'system',
-      content: `${store.customizations.globalRules || ''}${reaSkillSuffix}${tregSkillSuffix}\n\nDu er en proaktiv, veiledende kode- og arbeidsagent med tilgang til brukerens lokale arbeidsområde: ${workspaceRoot}. Bruk verktøyene direkte når brukeren ber deg lese, opprette, kjøre kode, pushe til GitHub (github_push) eller deploye isolert til Firebase (firebase_list_sites / firebase_deploy_isolated). Avslutt ALLTID svaret med én kort, naturlig anbefaling om neste steg og spør om brukeren vil at du skal gjøre det.`,
+      content: `${store.customizations.globalRules || ''}${APP_ARCHITECT_PLAYBOOK}${reaSkillSuffix}${tregSkillSuffix}\n\nDu er en proaktiv, veiledende arkitekt- og kodeagent med tilgang til brukerens lokale arbeidsområde: ${workspaceRoot}. Current recommended strategy for this message: **${strategy.label}** (${strategy.reason}).${strategy.missing?.length ? ` Missing connections: ${strategy.missing.join('; ')}.` : ''} Bruk verktøyene direkte når brukeren ber deg lese, opprette, kjøre kode, pushe til GitHub (github_push) eller deploye isolert til Firebase (firebase_list_sites / firebase_deploy_isolated). Avslutt ALLTID svaret med én kort, naturlig anbefaling om neste steg og spør om brukeren vil at du skal gjøre det.`,
     },
     ...conv.messages.map((m) => ({ role: m.role, content: m.content })),
   ];
@@ -1485,6 +1564,7 @@ function autoDetectReaTarget(text = '') {
         tools: toolSteps,
         savedProject: savedProject || undefined,
         nextStep,
+        strategy,
         routeReason: routing?.reason || undefined,
         model: activeModel,
         tokens: { prompt: totalPrompt, completion: totalCompletion },
@@ -1529,6 +1609,7 @@ function autoDetectReaTarget(text = '') {
       totalCostUsd: latestStore.usage.totalCostUsd,
       savedProject,
       nextStep,
+      strategy,
       routedModel: activeModel,
       routeReason: routing?.reason || null,
     });
@@ -1773,6 +1854,36 @@ app.post('/api/antigravity/sync-rules', (req, res) => {
   store.customizations.globalRules = rules;
   writeStore(store);
   res.json({ ok: true, length: rules.length, globalRules: rules });
+});
+
+// ---------- App Build Strategy Advisor (AI Model vs REA vs Treg) ----------
+app.post('/api/advisor/strategy', (req, res) => {
+  const store = readStore();
+  const idea = String(req.body?.idea || '').trim();
+  const tregStatus = tregManager.getStatus(store.settings);
+  const strategy = selectStrategyForTask(idea, reaManager.connected, tregStatus.enabled);
+  const routing = selectModelForTask(idea, store);
+
+  let starterPrompt = idea || 'Help me plan and build a clean web app in workspace/my-app.';
+  if (strategy.primary === 'rea') {
+    starterPrompt = `${idea}\n\nFirst inspect with REA (auto-saves full evidence to workspace/rea-evidence/), explain how it works with concrete evidence, and then propose the clean app structure.`;
+  } else if (strategy.primary === 'treg') {
+    starterPrompt = `${idea}\n\nFirst use Treg (treg__catalog_search) to find the best live data/media tools and check their per-call price, then show me the plan before calling treg__call.`;
+  } else if (strategy.primary === 'hybrid') {
+    starterPrompt = `${idea}\n\nUse a hybrid plan: (1) inspect the reference target with REA, (2) search Treg catalog for the live data/media APIs we need and check pricing, then (3) build the clean app locally.`;
+  }
+
+  res.json({
+    ok: true,
+    strategy,
+    recommendedModel: routing.model,
+    modelReason: routing.reason,
+    starterPrompt,
+    connections: {
+      rea: reaManager.connected,
+      treg: tregStatus.enabled,
+    },
+  });
 });
 
 // ---------- Treg (treg.to / aiappsy/treg) Tool Catalog Integration ----------

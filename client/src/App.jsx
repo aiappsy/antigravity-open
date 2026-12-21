@@ -206,6 +206,22 @@ export default function App() {
   const [advisorPreset, setAdvisorPreset] = useState('daglig');
   const [advisorLoading, setAdvisorLoading] = useState(false);
   const [advisorResult, setAdvisorResult] = useState(null);
+  const [strategyResult, setStrategyResult] = useState(null);
+  const [strategyLoading, setStrategyLoading] = useState(false);
+
+  const handleCheckStrategy = async (ideaText) => {
+    setStrategyLoading(true);
+    try {
+      const r = await fetch('/api/advisor/strategy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idea: ideaText !== undefined ? ideaText : advisorTask }),
+      }).then((res) => res.json());
+      if (r.ok) setStrategyResult(r);
+    } finally {
+      setStrategyLoading(false);
+    }
+  };
   const [ohUrlInput, setOhUrlInput] = useState('http://localhost:3000');
   const [globalRulesInput, setGlobalRulesInput] = useState('');
   const [newProjName, setNewProjName] = useState('');
@@ -1363,6 +1379,22 @@ export default function App() {
                     })()}
                     <div className="flex flex-wrap items-center gap-3 text-[11px] text-neutral-400 pt-1">
                       <span>{m.model?.split('/').pop()}</span>
+                      {m.strategy?.label && (
+                        <span
+                          className={`text-[10px] px-1.5 py-0.5 rounded border font-medium ${
+                            m.strategy.primary === 'rea'
+                              ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                              : m.strategy.primary === 'treg'
+                                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                : m.strategy.primary === 'hybrid'
+                                  ? 'bg-purple-50 text-purple-700 border-purple-200'
+                                  : 'bg-neutral-100 text-neutral-600 border-neutral-200'
+                          }`}
+                          title={m.strategy.reason}
+                        >
+                          {m.strategy.label}
+                        </span>
+                      )}
                       {m.routeReason && (
                         <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-100">
                           {m.routeReason}
@@ -2007,7 +2039,7 @@ export default function App() {
             <div className="px-5 py-4 border-b border-neutral-100 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2 font-semibold text-sm">
                 <Sparkles className="w-4 h-4 text-blue-600" />
-                Modellrådgiver — Velg riktig AI for oppgaven
+                App Architect &amp; Model Advisor (AI vs REA vs Treg)
               </div>
               <button onClick={() => setAdvisorOpen(false)} className="text-neutral-400 hover:text-neutral-700">
                 <X className="w-4 h-4" />
@@ -2015,6 +2047,69 @@ export default function App() {
             </div>
 
             <div className="p-5 overflow-y-auto space-y-4 text-xs">
+              {/* Smart Build Strategy Check */}
+              <div className="p-3.5 rounded-xl bg-neutral-50 border border-neutral-200 space-y-2.5">
+                <div className="font-semibold text-neutral-900">
+                  Should I use an AI Model, REA, or Treg Tools?
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={advisorTask}
+                    onChange={(e) => setAdvisorTask(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleCheckStrategy(advisorTask);
+                    }}
+                    placeholder="e.g. Build a dashboard like https://example.com that finds local Oslo leads..."
+                    className="flex-1 px-3 py-2 rounded-xl border border-neutral-200 bg-white focus:outline-none focus:border-neutral-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleCheckStrategy(advisorTask)}
+                    disabled={strategyLoading}
+                    className="px-3.5 py-2 rounded-xl bg-neutral-900 hover:bg-neutral-800 disabled:opacity-50 text-white font-medium shrink-0"
+                  >
+                    {strategyLoading ? 'Checking...' : 'Check Strategy'}
+                  </button>
+                </div>
+
+                {strategyResult?.strategy && (
+                  <div className="p-3 rounded-xl bg-white border border-neutral-200 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                        Recommended: {strategyResult.strategy.label}
+                      </span>
+                      <span className="text-[11px] font-mono text-emerald-700">
+                        Model: {strategyResult.recommendedModel}
+                      </span>
+                    </div>
+                    <div className="text-neutral-700">{strategyResult.strategy.reason}</div>
+                    <ol className="list-decimal list-inside space-y-1 text-[11px] text-neutral-600">
+                      {(strategyResult.strategy.steps || []).map((st, idx) => (
+                        <li key={idx}>{st}</li>
+                      ))}
+                    </ol>
+                    {strategyResult.strategy.missing?.length > 0 && (
+                      <div className="p-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-800">
+                        Missing: {strategyResult.strategy.missing.join(' · ')}
+                      </div>
+                    )}
+                    <div className="flex justify-end pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInput(strategyResult.starterPrompt);
+                          setAdvisorOpen(false);
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-medium"
+                      >
+                        Start This Plan →
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* Quick task presets */}
               <div>
                 <div className="font-medium text-neutral-700 mb-2">Velg oppgavetype:</div>
