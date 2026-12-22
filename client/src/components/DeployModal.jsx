@@ -44,6 +44,26 @@ export default function DeployModal({
   const [allowOverwrite, setAllowOverwrite] = useState(false);
   const [fbDeploying, setFbDeploying] = useState(false);
   const [fbResult, setFbResult] = useState(null);
+  const [vcDeploying, setVcDeploying] = useState(false);
+  const [vcResult, setVcResult] = useState(null);
+
+  const handleVercelDeploy = async () => {
+    setVcDeploying(true);
+    setVcResult(null);
+    try {
+      const res = await fetch('/api/deploy/vercel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folder, projectId }),
+      });
+      const data = await res.json();
+      setVcResult(data);
+    } catch (err) {
+      setVcResult({ ok: false, error: err.message });
+    } finally {
+      setVcDeploying(false);
+    }
+  };
 
   useEffect(() => {
     if (folder) {
@@ -207,6 +227,20 @@ export default function DeployModal({
                 }`}
               />
               Firebase {status?.firebase?.connected ? `(${status.firebase.projects?.length || 0} projects)` : loadingStatus ? '...' : 'Not connected'}
+            </span>
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-medium ${
+                status?.vercel?.connected
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-neutral-50 border-neutral-200 text-neutral-500'
+              }`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  status?.vercel?.connected ? 'bg-emerald-500' : 'bg-neutral-400'
+                }`}
+              />
+              Vercel {status?.vercel?.connected ? `(${status.vercel.account})` : loadingStatus ? '...' : 'Not logged in'}
             </span>
             <span
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-medium ${
@@ -475,6 +509,63 @@ export default function DeployModal({
                       onClose();
                     }}
                     className="px-2.5 py-1 rounded-lg bg-white border border-emerald-300 text-emerald-800 font-medium shrink-0 hover:bg-emerald-100"
+                  >
+                    Preview
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Step 3: Vercel Production Deploy */}
+          <div className="p-4 rounded-xl border border-neutral-200 bg-neutral-50/60 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="font-semibold text-neutral-900">3. Deploy to Vercel (Alternative)</div>
+                <div className="text-[11px] text-neutral-500 mt-0.5">
+                  Deploys <code className="font-mono">workspace/{folder}</code> using the local <code className="font-mono">vercel</code> CLI.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleVercelDeploy}
+                disabled={vcDeploying}
+                className="px-4 py-2 rounded-xl bg-neutral-900 hover:bg-neutral-800 disabled:opacity-50 text-white font-medium flex items-center gap-1.5 shrink-0"
+              >
+                {vcDeploying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+                {vcDeploying ? 'Deploying...' : 'Deploy to Vercel'}
+              </button>
+            </div>
+            {vcResult && (
+              <div
+                className={`p-2.5 rounded-xl border text-xs flex items-start justify-between gap-2 ${
+                  vcResult.ok
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-red-50 border-red-200 text-red-800'
+                }`}
+              >
+                <div className="break-all">
+                  {vcResult.ok ? (
+                    <>
+                      <strong>Live on Vercel!</strong>{' '}
+                      {vcResult.deployUrl && (
+                        <a href={vcResult.deployUrl} target="_blank" rel="noreferrer" className="underline font-medium">
+                          {vcResult.deployUrl}
+                        </a>
+                      )}
+                    </>
+                  ) : (
+                    vcResult.error
+                  )}
+                </div>
+                {vcResult.ok && vcResult.deployUrl && onOpenPreview && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenPreview(vcResult.deployUrl);
+                      onClose();
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-white border border-emerald-300 text-emerald-800 font-medium shrink-0"
                   >
                     Preview
                   </button>

@@ -8,6 +8,9 @@ function getToolMeta(name = '') {
   if (name.startsWith('treg__')) {
     return { badge: 'TREG', label: name.slice(6), color: 'bg-amber-100 text-amber-800', Icon: Wrench };
   }
+  if (name === 'cost_budget_guard') {
+    return { badge: 'BUDGET', label: 'Cost budget cap reached', color: 'bg-red-100 text-red-700', Icon: ShieldAlert };
+  }
   if (name === 'github_push' || name === 'firebase_deploy_isolated') {
     return { badge: 'DEPLOY', label: name, color: 'bg-emerald-100 text-emerald-800', Icon: Rocket };
   }

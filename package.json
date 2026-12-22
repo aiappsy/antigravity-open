@@ -14,10 +14,33 @@
     "start": "node server/index.js",
     "electron": "electron .",
     "desktop": "npm run build && electron .",
+    "dist:win": "npm run build && npx electron-builder --win --dir",
     "server": "node server/index.js",
     "client": "npm --prefix client run dev",
     "build": "npm --prefix client run build",
     "start:openhands": "powershell -ExecutionPolicy Bypass -File ./start-openhands.ps1"
+  },
+  "build": {
+    "appId": "com.antigravity.open",
+    "productName": "Antigravity Open",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "electron/**/*",
+      "server/**/*",
+      "client/dist/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "mac": {
+      "target": "dmg"
+    }
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",

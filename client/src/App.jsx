@@ -1908,6 +1908,32 @@ export default function App() {
 
               <div>
                 <label className="block font-medium text-neutral-700 mb-1">
+                  Turn Cost Budget Guard (USD)
+                </label>
+                <input
+                  type="number"
+                  min="0.01"
+                  step="0.05"
+                  defaultValue={appState?.settings?.maxTurnCostUsd ?? 0.25}
+                  onBlur={async (e) => {
+                    const val = parseFloat(e.target.value);
+                    if (!Number.isFinite(val) || val <= 0) return;
+                    await fetch('/api/settings', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ maxTurnCostUsd: val, openRouterApiKey: '__KEEP__' }),
+                    });
+                    await loadState();
+                  }}
+                  className="w-full px-3 py-2 rounded-xl border border-neutral-200 bg-white text-xs font-mono"
+                />
+                <p className="text-[11px] text-neutral-400 mt-1">
+                  Pauses and asks for approval before continuing if a single turn reaches this spend cap.
+                </p>
+              </div>
+
+              <div>
+                <label className="block font-medium text-neutral-700 mb-1">
                   OpenHands Server URL
                 </label>
                 <input

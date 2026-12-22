@@ -58,6 +58,7 @@ const DEFAULT_STORE = {
     defaultModel: 'anthropic/claude-3.7-sonnet',
     approvalMode: 'ask', // 'turbo' | 'ask' (new installs start safe; users can opt into Turbo)
     currency: 'USD', // 'USD' | 'NOK' | 'EUR'
+    maxTurnCostUsd: 0.25, // pause & ask before continuing a turn that exceeds this cap
     workspacePath: DEFAULT_WORKSPACE,
     nokRate: 10.8,
   },
@@ -1419,6 +1420,23 @@ function autoDetectReaTarget(text = '') {
     // Up to 12 agentic tool loops so multi-step REA workflows can complete
     const MAX_AGENT_STEPS = 12;
     for (let step = 0; step < MAX_AGENT_STEPS; step++) {
+      const stepCost = estimateCostUsd(activeModel, totalPrompt, totalCompletion);
+      const maxCost = Number(store.settings.maxTurnCostUsd);
+      if (step > 0 && Number.isFinite(maxCost) && maxCost > 0 && stepCost >= maxCost) {
+        const keepGoing = await requestApproval(
+          sendEvent,
+          'cost_budget_guard',
+          {
+            currentCostUsd: Number(stepCost.toFixed(5)),
+            budgetCapUsd: maxCost,
+            step,
+            note: `Turn spent $${stepCost.toFixed(4)} (cap: $${maxCost.toFixed(2)}). Continue running tools?`,
+          },
+          (id) => myApprovals.add(id)
+        );
+        if (!keepGoing) break;
+      }
+
       const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST',
         headers: {
@@ -1519,7 +1537,7 @@ function autoDetectReaTarget(text = '') {
       break;
     }
 
-    // Guarantee a written response even if the agent used all tool steps
+    // Guarantee a written response even if the agent used all tool steps (with live token streaming)
     if (!finalReply) {
       llmMessages.push({
         role: 'user',
@@ -1537,18 +1555,45 @@ function autoDetectReaTarget(text = '') {
         body: JSON.stringify({
           model: activeModel,
           messages: llmMessages,
+          stream: true,
         }),
         signal: AbortSignal.timeout(120_000),
       });
-      const finalData = await finalRes.json().catch(() => ({}));
-      if (finalData.usage) {
-        totalPrompt += finalData.usage.prompt_tokens || 0;
-        totalCompletion += finalData.usage.completion_tokens || 0;
+      if (finalRes.ok && finalRes.body) {
+        const reader = finalRes.body.getReader();
+        const decoder = new TextDecoder();
+        let sseBuf = '';
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          sseBuf += decoder.decode(value, { stream: true });
+          const lines = sseBuf.split('\n');
+          sseBuf = lines.pop() || '';
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith('data:')) continue;
+            const payload = trimmed.slice(5).trim();
+            if (payload === '[DONE]') continue;
+            try {
+              const json = JSON.parse(payload);
+              const piece = json.choices?.[0]?.delta?.content || '';
+              if (piece) {
+                finalReply += piece;
+                sendEvent('delta', { text: piece });
+              }
+              if (json.usage) {
+                totalPrompt += json.usage.prompt_tokens || 0;
+                totalCompletion += json.usage.completion_tokens || 0;
+              }
+            } catch {}
+          }
+        }
       }
-      finalReply =
-        finalData.choices?.[0]?.message?.content ||
-        'Agenten fullførte verktøykallene over, men rakk ikke å skrive et sammendrag. Be den oppsummere funnene for å få svaret.';
-      sendEvent('delta', { text: finalReply });
+      if (!finalReply) {
+        finalReply =
+          'Tool calls completed above, but no summary text was returned. Ask to summarize the saved findings to see the full report.';
+        sendEvent('delta', { text: finalReply });
+      }
     }
 
     const costUsd = estimateCostUsd(activeModel, totalPrompt, totalCompletion);
@@ -2137,9 +2182,10 @@ function runCli(command, cwd, timeoutMs = 120_000) {
 }
 
 app.get('/api/deploy/status', async (req, res) => {
-  const [ghAuth, fbList] = await Promise.all([
+  const [ghAuth, fbList, vcWho] = await Promise.all([
     runCli('gh auth status 2>&1', DEFAULT_WORKSPACE, 10_000),
     runCli('firebase projects:list --json 2>$null', DEFAULT_WORKSPACE, 15_000),
+    runCli('vercel whoami 2>&1', DEFAULT_WORKSPACE, 10_000),
   ]);
 
   let ghUser = null;
@@ -2161,6 +2207,8 @@ app.get('/api/deploy/status', async (req, res) => {
     firebaseOk = false;
   }
 
+  const vercelConnected = vcWho.ok && vcWho.stdout && !/error|not logged|not recognized/i.test(vcWho.output);
+
   res.json({
     github: {
       connected: Boolean(ghUser) || ghAuth.ok,
@@ -2170,10 +2218,40 @@ app.get('/api/deploy/status', async (req, res) => {
       connected: firebaseOk,
       projects: firebaseProjects,
     },
+    vercel: {
+      connected: Boolean(vercelConnected),
+      account: vercelConnected ? vcWho.stdout.split('\n').pop().trim() : null,
+    },
     rea: {
       connected: reaManager.connected,
       activeToolCount: reaManager.getFilteredTools(readStore().settings.reaCategory || 'web').length,
     },
+  });
+});
+
+app.post('/api/deploy/vercel', async (req, res) => {
+  const store = readStore();
+  const folder = String(req.body?.folder || '').trim();
+  const project = store.projects.find((p) => p.id === req.body?.projectId) || store.projects[0];
+  const root = project?.path || store.settings.workspacePath || DEFAULT_WORKSPACE;
+  let targetDir;
+  try {
+    targetDir = safeResolve(root, folder);
+  } catch (err) {
+    return res.status(403).json({ ok: false, error: err.message });
+  }
+  if (!fs.existsSync(targetDir)) {
+    return res.status(404).json({ ok: false, error: `Folder not found: ${folder}` });
+  }
+  const result = await runCli('vercel --prod --yes', targetDir, 180_000);
+  if (!result.ok) {
+    return res.status(500).json({ ok: false, error: result.output || 'Vercel deploy failed. Run `vercel login` first.' });
+  }
+  const urlMatch = result.output.match(/https:\/\/[a-z0-9.-]+\.vercel\.app[^\s]*/i);
+  res.json({
+    ok: true,
+    deployUrl: urlMatch ? urlMatch[0] : '',
+    log: result.output,
   });
 });
 
