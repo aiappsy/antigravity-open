@@ -2,6 +2,8 @@
 
 **Reverse-engineer, enrich, build, preview & safely deploy apps for pennies — in one guided AI workbench.**
 
+![Antigravity Open UI](docs/screenshot.png)
+
 Antigravity Open is an open-source, self-owned desktop & web workbench (Electron + React + Express) that combines **four things developers usually have to duct-tape together**:
 
 1. **Cost-First Auto Model Routing (OpenRouter):** Import and search 400+ AI models. The **`Auto`** router picks the cheapest model suited to each step:
