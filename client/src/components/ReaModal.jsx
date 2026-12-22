@@ -81,7 +81,7 @@ export default function ReaModal({
   const [showTools, setShowTools] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [pathInput, setPathInput] = useState(reaStatus?.reaPath || '');
-  const [browserUrl, setBrowserUrl] = useState('https://muse.ai/');
+  const [browserUrl, setBrowserUrl] = useState('https://example.com');
   const [launchingBrowser, setLaunchingBrowser] = useState(false);
 
   if (!open) return null;
@@ -95,7 +95,7 @@ export default function ReaModal({
   const handleLaunch = async () => {
     setLaunchingBrowser(true);
     try {
-      await onLaunchBrowser(browserUrl.trim() || 'https://muse.ai/');
+      await onLaunchBrowser(browserUrl.trim() || 'https://example.com');
     } finally {
       setLaunchingBrowser(false);
     }
@@ -217,7 +217,7 @@ export default function ReaModal({
                 type="text"
                 value={browserUrl}
                 onChange={(e) => setBrowserUrl(e.target.value)}
-                placeholder="https://muse.ai/"
+                placeholder="https://example.com"
                 className="flex-1 px-3 py-1.5 rounded-xl border border-neutral-200 text-xs focus:outline-none focus:border-neutral-400"
               />
               <button
@@ -387,7 +387,7 @@ export default function ReaModal({
                   type="text"
                   value={pathInput}
                   onChange={(e) => setPathInput(e.target.value)}
-                  placeholder="C:\Users\paul\.gemini\antigravity\scratch\rea"
+                  placeholder="/path/to/rea"
                   className="flex-1 px-3 py-1.5 rounded-xl border border-neutral-200 font-mono text-[11px] focus:outline-none focus:border-neutral-400"
                 />
                 <button

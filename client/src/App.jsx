@@ -861,8 +861,10 @@ export default function App() {
                 }}
                 className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-sm text-neutral-700 hover:bg-neutral-200/60 transition"
               >
-                <Sparkles className="w-4 h-4 text-blue-600" />
-                Modellrådgiver
+                <span className="flex items-center gap-2.5">
+                  <Sparkles className="w-4 h-4 text-blue-600" />
+                  <span>App Architect</span>
+                </span>
               </button>
               <button
                 onClick={() => {
@@ -1039,7 +1041,7 @@ export default function App() {
               </button>
             )}
             <h1 className="text-sm font-medium text-neutral-800 truncate">
-              {activeConv?.title || 'Ny samtale'}
+              {activeConv?.title || 'New Conversation'}
             </h1>
           </div>
 
@@ -1135,11 +1137,11 @@ export default function App() {
                 </div>
                 <div className="space-y-1.5">
                   <h2 className="text-xl font-semibold text-neutral-900">
-                    Antigravity Open — Full kontroll, null poengsluk
+                    Antigravity Open — Inspect. Build. Ship for pennies.
                   </h2>
                   <p className="text-sm text-neutral-500 max-w-md mx-auto">
-                    Kjør valgfri modell via OpenRouter med sanntids pris i kroner, lokale filverktøy og
-                    støtte for OpenHands-motoren.
+                    Auto-routed OpenRouter models, evidence-first REA reverse engineering, 4,500+ Treg
+                    data/media tools, and isolated multi-site deploys.
                   </p>
                 </div>
 
@@ -1475,7 +1477,7 @@ export default function App() {
                   handleSend();
                 }
               }}
-              placeholder="Spør om hva som helst, eller be agenten lage og kjøre kode..."
+              placeholder="Ask anything, paste a URL to inspect with REA, or tell the agent to build & deploy..."
               className="w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-sm text-neutral-900 placeholder:text-neutral-400 focus:outline-none"
             />
 
@@ -2397,7 +2399,7 @@ export default function App() {
                 <input
                   value={newProjPath}
                   onChange={(e) => setNewProjPath(e.target.value)}
-                  placeholder="C:\Users\paul\..."
+                  placeholder="/path/to/your/project"
                   className="w-full px-3 py-2 rounded-xl border border-neutral-200"
                 />
               </div>

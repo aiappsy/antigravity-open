@@ -848,7 +848,7 @@ const AGENT_TOOLS = [
       parameters: {
         type: 'object',
         properties: {
-          firebaseProjectId: { type: 'string', description: 'Firebase project ID (e.g. bizmaster-abfed)' },
+          firebaseProjectId: { type: 'string', description: 'Firebase project ID (e.g. my-firebase-project)' },
         },
         required: ['firebaseProjectId'],
       },
@@ -863,8 +863,8 @@ const AGENT_TOOLS = [
         type: 'object',
         properties: {
           folder: { type: 'string', description: 'Subfolder name inside workspace (e.g. muse-clone-app)' },
-          firebaseProjectId: { type: 'string', description: 'Firebase project ID (e.g. bizmaster-abfed)' },
-          hostingSiteId: { type: 'string', description: 'Unique dedicated Hosting site ID (e.g. openmuse-app) — must NOT match any existing app site' },
+          firebaseProjectId: { type: 'string', description: 'Firebase project ID (e.g. my-firebase-project)' },
+          hostingSiteId: { type: 'string', description: 'Unique dedicated Hosting site ID (e.g. my-app-web) — must NOT match any existing app site' },
           publicDir: { type: 'string', description: 'Public directory inside folder (default ".")' },
         },
         required: ['folder', 'firebaseProjectId', 'hostingSiteId'],
@@ -1194,7 +1194,7 @@ function suggestNextSteps(message = '', finalReply = '', toolSteps = [], savedPr
       question: 'Your code is pushed to GitHub! Ready to deploy it to its own isolated Firebase Hosting site?',
       folder,
       actions: [
-        { type: 'prompt', label: 'Check Firebase Sites', prompt: 'List all existing Firebase Hosting sites in bizmaster-abfed so we pick a safe new site ID.' },
+        { type: 'prompt', label: 'Check Firebase Sites', prompt: 'List all existing Firebase Hosting sites in my Firebase project so we pick a safe new site ID.' },
         { type: 'deploy', label: 'Open Deploy Center', folder: folder || 'muse-clone-app' },
       ],
     };
@@ -1958,7 +1958,7 @@ app.get('/api/rea/browser/status', async (req, res) => {
 
 app.post('/api/rea/browser/launch', async (req, res) => {
   try {
-    const url = String(req.body?.url || 'https://muse.ai/').trim() || 'https://muse.ai/';
+    const url = String(req.body?.url || 'https://example.com').trim() || 'https://example.com';
     const browser = await reaManager.launchDebugBrowser(url);
     res.json({ ok: true, browser });
   } catch (err) {
