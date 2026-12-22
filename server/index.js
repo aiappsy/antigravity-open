@@ -4,9 +4,11 @@ const path = require('path');
 const { exec } = require('child_process');
 const { ReaManager } = require('./reaManager');
 const { TregManager } = require('./tregManager');
+const { McpRegistry } = require('./mcpRegistry');
 
 const reaManager = new ReaManager();
 const tregManager = new TregManager();
+const mcpRegistry = new McpRegistry();
 
 const app = express();
 const PORT = process.env.PORT || 3456;
@@ -873,6 +875,64 @@ const AGENT_TOOLS = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'edit_file',
+      description: 'Apply a targeted search-and-replace edit to an existing file inside the workspace (much cheaper and safer than rewriting the whole file) and return a compact diff summary.',
+      parameters: {
+        type: 'object',
+        properties: {
+          relativePath: { type: 'string', description: 'Relative path from workspace root' },
+          target: { type: 'string', description: 'Exact existing text to replace' },
+          replacement: { type: 'string', description: 'Replacement text' },
+        },
+        required: ['relativePath', 'target', 'replacement'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'grep_search',
+      description: 'Search text or regex across files inside the active workspace (skips node_modules and .git).',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Text substring to search for (case-insensitive)' },
+          subpath: { type: 'string', description: 'Optional subfolder inside workspace' },
+        },
+        required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'spawn_subagents',
+      description: 'Run 2 to 4 specialized subagent tasks in PARALLEL via OpenRouter — each automatically routed to the cheapest model suited for its subtask (e.g., research/audit/review/drafting).',
+      parameters: {
+        type: 'object',
+        properties: {
+          tasks: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                role: { type: 'string', description: 'Short role title, e.g. "Security Auditor" or "UX Copywriter"' },
+                prompt: { type: 'string', description: 'Clear self-contained task description' },
+                model: { type: 'string', description: 'Optional OpenRouter model ID override; leave empty for lowest-cost auto-routing' },
+              },
+              required: ['role', 'prompt'],
+            },
+            minItems: 1,
+            maxItems: 4,
+          },
+        },
+        required: ['tasks'],
+      },
+    },
+  },
 ];
 
 // path.relative() is boundary-aware (so /work does not admit /work-evil) and is
@@ -931,7 +991,113 @@ async function executeDeployTool(fnName, args, workspaceRoot, projectId) {
   return `Unknown deploy tool: ${fnName}`;
 }
 
+function buildCompactDiff(relativePath, target, replacement) {
+  const removed = target.split('\n').slice(0, 12).map((l) => `- ${l}`);
+  const added = replacement.split('\n').slice(0, 12).map((l) => `+ ${l}`);
+  return `Edited ${relativePath} (-${target.split('\n').length} / +${replacement.split('\n').length} lines)\n${removed.join('\n')}\n${added.join('\n')}`;
+}
+
+async function runParallelSubagents(tasks = [], store) {
+  if (!store.settings.openRouterApiKey) {
+    return 'Cannot run subagents: OpenRouter API key is not configured.';
+  }
+  const safeTasks = (Array.isArray(tasks) ? tasks : []).slice(0, 4);
+  if (safeTasks.length === 0) return 'No subagent tasks provided.';
+
+  const settled = await Promise.all(
+    safeTasks.map(async (t) => {
+      const chosen = t.model || selectModelForTask(t.prompt || '', store).model;
+      try {
+        const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${store.settings.openRouterApiKey}`,
+            'Content-Type': 'application/json',
+            'HTTP-Referer': 'http://localhost:5173',
+            'X-Title': 'Antigravity Open Subagent',
+          },
+          body: JSON.stringify({
+            model: chosen,
+            max_tokens: 700,
+            messages: [
+              { role: 'system', content: `You are a focused specialist subagent: ${t.role || 'Specialist'}. Be concise, concrete, and actionable.` },
+              { role: 'user', content: t.prompt || '' },
+            ],
+          }),
+          signal: AbortSignal.timeout(60_000),
+        });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) return { role: t.role, model: chosen, ok: false, output: data.error?.message || `HTTP ${r.status}` };
+        const text = data.choices?.[0]?.message?.content?.trim() || '(empty response)';
+        const usage = data.usage || {};
+        return {
+          role: t.role,
+          model: chosen,
+          ok: true,
+          tokens: (usage.prompt_tokens || 0) + (usage.completion_tokens || 0),
+          output: text,
+        };
+      } catch (err) {
+        return { role: t.role, model: chosen, ok: false, output: err.message };
+      }
+    })
+  );
+
+  return settled
+    .map((s, i) => `### Subagent ${i + 1}: ${s.role} (${s.model}${s.tokens ? ` · ${s.tokens} tok` : ''})\n${s.output}`)
+    .join('\n\n');
+}
+
 async function executeLocalTool(name, args, workspaceRoot) {
+  if (name === 'edit_file') {
+    const targetPath = safeResolve(workspaceRoot, args.relativePath);
+    if (!fs.existsSync(targetPath)) return `File not found: ${args.relativePath}`;
+    const current = fs.readFileSync(targetPath, 'utf8');
+    if (!current.includes(args.target)) {
+      return `Target text not found in ${args.relativePath}. Read the file first and match exact text.`;
+    }
+    const updated = current.replace(args.target, args.replacement);
+    fs.writeFileSync(targetPath, updated, 'utf8');
+    return buildCompactDiff(args.relativePath, args.target, args.replacement);
+  }
+  if (name === 'grep_search') {
+    const startDir = safeResolve(workspaceRoot, args.subpath || '');
+    if (!fs.existsSync(startDir)) return `Folder not found: ${args.subpath || '.'}`;
+    const needle = String(args.query || '').toLowerCase();
+    const hits = [];
+    const walk = (dir, depth = 0) => {
+      if (depth > 8 || hits.length >= 60) return;
+      let entries = [];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const e of entries) {
+        if (hits.length >= 60) return;
+        if (e.name === 'node_modules' || e.name === '.git' || e.name === 'dist') continue;
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) {
+          walk(full, depth + 1);
+        } else {
+          try {
+            const stat = fs.statSync(full);
+            if (stat.size > 400_000) continue;
+            const lines = fs.readFileSync(full, 'utf8').split('\n');
+            for (let i = 0; i < lines.length; i++) {
+              if (lines[i].toLowerCase().includes(needle)) {
+                const rel = path.relative(workspaceRoot, full).replace(/\\/g, '/');
+                hits.push(`${rel}:${i + 1}: ${lines[i].trim().slice(0, 140)}`);
+                if (hits.length >= 60) return;
+              }
+            }
+          } catch {}
+        }
+      }
+    };
+    walk(startDir, 0);
+    return hits.length ? hits.join('\n') : `No matches for "${args.query}".`;
+  }
   if (name === 'list_files') {
     const dir = safeResolve(workspaceRoot, args.subpath || '');
     if (!fs.existsSync(dir)) return `Mappen finnes ikke: ${args.subpath || '.'}`;
@@ -1401,6 +1567,7 @@ function autoDetectReaTarget(text = '') {
     ...AGENT_TOOLS,
     ...(reaActive ? reaManager.getOpenAiToolDefinitions(reaCategory) : []),
     ...(tregActive ? tregManager.getToolDefinitions() : []),
+    ...mcpRegistry.getOpenAiToolDefinitions(),
   ];
 
   const llmMessages = [
@@ -1498,6 +1665,10 @@ function autoDetectReaTarget(text = '') {
             } else {
               result = await reaManager.callTool(fnName, parsedArgs, workspaceRoot).catch((e) => `REA-feil: ${e.message}`);
             }
+          } else if (fnName === 'spawn_subagents') {
+            result = await runParallelSubagents(parsedArgs.tasks, store);
+          } else if (mcpRegistry.findTool(fnName)) {
+            result = await mcpRegistry.callTool(fnName, parsedArgs).catch((e) => `MCP error: ${e.message}`);
           } else if (['github_push', 'firebase_list_sites', 'firebase_deploy_isolated'].includes(fnName)) {
             if (fnName !== 'firebase_list_sites' && store.settings.approvalMode === 'ask') {
               const approved = await requestApproval(sendEvent, fnName, parsedArgs, (id) => myApprovals.add(id));
@@ -1900,6 +2071,54 @@ app.post('/api/antigravity/sync-rules', (req, res) => {
   store.customizations.globalRules = rules;
   writeStore(store);
   res.json({ ok: true, length: rules.length, globalRules: rules });
+});
+
+// ---------- Custom Open MCP Plugin Registry ----------
+app.get('/api/mcp/servers', (req, res) => {
+  const store = readStore();
+  res.json({
+    servers: mcpRegistry.listStatuses(store.settings.customMcpServers || []),
+    presets: mcpRegistry.getPresets(),
+  });
+});
+
+app.post('/api/mcp/servers', async (req, res) => {
+  const store = readStore();
+  const { id, name, command, args, env, connectNow } = req.body || {};
+  if (!id || !command) return res.status(400).json({ ok: false, error: 'id and command are required.' });
+  const list = Array.isArray(store.settings.customMcpServers) ? store.settings.customMcpServers : [];
+  const cfg = {
+    id: String(id).replace(/[^a-z0-9_-]+/gi, '-').toLowerCase(),
+    name: name || id,
+    command,
+    args: Array.isArray(args) ? args : [],
+    env: env && typeof env === 'object' ? env : {},
+  };
+  const idx = list.findIndex((s) => s.id === cfg.id);
+  if (idx >= 0) list[idx] = cfg;
+  else list.push(cfg);
+  store.settings.customMcpServers = list;
+  writeStore(store);
+
+  let status = null;
+  if (connectNow !== false) {
+    try {
+      status = await mcpRegistry.connectServer(cfg);
+    } catch (err) {
+      return res.status(502).json({ ok: false, error: err.message, server: cfg });
+    }
+  }
+  res.json({ ok: true, server: cfg, status });
+});
+
+app.delete('/api/mcp/servers/:id', async (req, res) => {
+  const store = readStore();
+  await mcpRegistry.disconnectServer(req.params.id);
+  store.settings.customMcpServers = (store.settings.customMcpServers || []).filter(
+    (s) => s.id !== req.params.id
+  );
+  writeStore(store);
+  res.json({ ok: true });
 });
 
 // ---------- App Build Strategy Advisor (AI Model vs REA vs Treg) ----------
@@ -2558,4 +2777,4 @@ if (require.main === module) {
   startServer(PORT);
 }
 
-module.exports = { app, startServer, safeResolve, selectStrategyForTask, selectModelForTask };
+module.exports = { app, startServer, safeResolve, selectStrategyForTask, selectModelForTask, buildCompactDiff };

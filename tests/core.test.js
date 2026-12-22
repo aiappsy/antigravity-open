@@ -2,9 +2,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 
-const { safeResolve, selectStrategyForTask, selectModelForTask } = require('../server/index.js');
+const { safeResolve, selectStrategyForTask, selectModelForTask, buildCompactDiff } = require('../server/index.js');
 const { ReaManager } = require('../server/reaManager.js');
 const { TregManager } = require('../server/tregManager.js');
+const { McpRegistry } = require('../server/mcpRegistry.js');
 
 test('safeResolve allows paths inside workspace and blocks traversal & sibling prefixes', () => {
   const root = path.resolve('C:/tmp/ag-work');
@@ -67,4 +68,26 @@ test('TregManager uses X-Treg-Token header on REST proxy (never Authorization: B
   assert.equal(headers['X-Treg-Token'], 'secret-token-123');
   assert.equal(headers['Authorization'], undefined);
   assert.equal(mgr.getToolDefinitions().length, 5);
+});
+
+test('buildCompactDiff produces clean +/- diff lines', () => {
+  const diff = buildCompactDiff('app.js', 'const a = 1;', 'const a = 2;');
+  assert.ok(diff.includes('- const a = 1;'));
+  assert.ok(diff.includes('+ const a = 2;'));
+});
+
+test('McpRegistry exposes presets and isolates tool prefixes safely', () => {
+  const reg = new McpRegistry();
+  assert.ok(reg.getPresets().length >= 3);
+  reg.connections.set('demo', {
+    client: {},
+    transport: {},
+    tools: [{ name: 'ping', description: 'ping tool', inputSchema: { type: 'object', properties: {} } }],
+    config: { id: 'demo' },
+  });
+  const defs = reg.getOpenAiToolDefinitions();
+  assert.equal(defs.length, 1);
+  assert.equal(defs[0].function.name, 'mcp_demo__ping');
+  assert.ok(reg.findTool('mcp_demo__ping'));
+  assert.equal(reg.findTool('mcp_other__ping'), null);
 });
