@@ -33,20 +33,35 @@ import {
   Cpu,
   RefreshCw,
   AlertCircle,
+  Square,
 } from 'lucide-react';
 
+function formatCost(usd, currency = 'USD', nokRate = 10.8) {
+  const val = usd || 0;
+  if (currency === 'NOK') {
+    const nok = val * nokRate;
+    if (nok < 0.01 && nok > 0) return '< 0.01 kr';
+    return `${nok.toFixed(2)} kr`;
+  }
+  if (currency === 'EUR') {
+    const eur = val * 0.92;
+    if (eur < 0.001 && eur > 0) return '< €0.001';
+    return `€${eur < 0.01 ? eur.toFixed(4) : eur.toFixed(2)}`;
+  }
+  if (val < 0.001 && val > 0) return '< $0.001';
+  return `$${val < 0.01 ? val.toFixed(4) : val.toFixed(2)}`;
+}
+
 function formatNok(usd, rate = 10.8) {
-  const nok = (usd || 0) * rate;
-  if (nok < 0.01 && nok > 0) return '< 0,01 kr';
-  return `${nok.toFixed(2).replace('.', ',')} kr`;
+  return formatCost(usd, 'USD', rate);
 }
 
 function timeAgo(ts) {
   if (!ts) return '';
   const diff = Math.floor((Date.now() - ts) / 1000);
-  if (diff < 60) return 'nå';
+  if (diff < 60) return 'now';
   if (diff < 3600) return `${Math.floor(diff / 60)}m`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}t`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
   return `${Math.floor(diff / 86400)}d`;
 }
 
@@ -400,6 +415,17 @@ export default function App() {
 
   const messagesEndRef = useRef(null);
   const modelMenuRef = useRef(null);
+  const chatAbortRef = useRef(null);
+
+  const handleStopStreaming = () => {
+    if (chatAbortRef.current) {
+      chatAbortRef.current.abort();
+      chatAbortRef.current = null;
+    }
+    setPendingApproval(null);
+    setStreamingMsg(null);
+    setSending(false);
+  };
 
   const loadState = async () => {
     try {
@@ -727,9 +753,12 @@ export default function App() {
     });
 
     try {
+      const controller = new AbortController();
+      chatAbortRef.current = controller;
       const response = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           conversationId: tempConvId,
           projectId: activeProjectId,
@@ -796,8 +825,11 @@ export default function App() {
 
       await loadState();
     } catch (err) {
-      setErrorBanner(err.message);
+      if (err?.name !== 'AbortError') {
+        setErrorBanner(err.message);
+      }
     } finally {
+      chatAbortRef.current = null;
       setStreamingMsg(null);
       setPendingApproval(null);
       setSending(false);
@@ -1019,7 +1051,7 @@ export default function App() {
               </span>
               {!appState?.settings?.hasApiKey && (
                 <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
-                  Mangler nøkkel
+                  Missing key
                 </span>
               )}
             </button>
@@ -1089,11 +1121,11 @@ export default function App() {
             <button
               onClick={() => setUsageOpen(true)}
               className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-neutral-200 hover:bg-neutral-50 text-xs text-neutral-700 transition whitespace-nowrap shrink-0"
-              title="Se detaljert forbruk og pris"
+              title="View detailed usage & cost"
             >
               <Activity className="w-3.5 h-3.5 text-emerald-600" />
               <span className="font-medium">
-                {formatNok(appState?.usage?.totalCostUsd || 0, nokRate)}
+                {formatCost(appState?.usage?.totalCostUsd || 0, appState?.settings?.currency || 'USD', nokRate)}
               </span>
             </button>
 
@@ -1645,23 +1677,30 @@ export default function App() {
                 <button
                   onClick={() => setApprovalMode(approvalMode === 'turbo' ? 'ask' : 'turbo')}
                   className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs text-neutral-600 hover:bg-neutral-100 transition"
-                  title="Turbo kjører verktøy automatisk; Ask ber om godkjenning"
+                  title="Turbo runs tools automatically; Ask requests approval first"
                 >
                   <Shield className="w-3.5 h-3.5 text-neutral-500" />
                   <span>{approvalMode === 'turbo' ? 'Turbo' : 'Ask'}</span>
                 </button>
 
-                <button
-                  onClick={handleSend}
-                  disabled={sending || !input.trim()}
-                  className="w-8 h-8 rounded-full bg-neutral-900 hover:bg-neutral-800 disabled:bg-neutral-200 text-white disabled:text-neutral-400 flex items-center justify-center transition"
-                >
-                  {sending ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
+                {sending ? (
+                  <button
+                    type="button"
+                    onClick={handleStopStreaming}
+                    className="w-8 h-8 rounded-full bg-red-600 hover:bg-red-700 text-white flex items-center justify-center transition"
+                    title="Stop generation"
+                  >
+                    <Square className="w-3 h-3 fill-current" />
+                  </button>
+                ) : (
+                  <button
+                    onClick={handleSend}
+                    disabled={!input.trim()}
+                    className="w-8 h-8 rounded-full bg-neutral-900 hover:bg-neutral-800 disabled:bg-neutral-200 text-white disabled:text-neutral-400 flex items-center justify-center transition"
+                  >
                     <Send className="w-3.5 h-3.5" />
-                  )}
-                </button>
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -1691,7 +1730,7 @@ export default function App() {
             <div className="px-5 py-4 border-b border-neutral-100 flex items-center justify-between">
               <div className="flex items-center gap-2 font-semibold text-sm">
                 <KeyRound className="w-4 h-4" />
-                Innstillinger (OpenRouter & OpenHands)
+                Settings (OpenRouter & OpenHands)
               </div>
               <button onClick={() => setSettingsOpen(false)} className="text-neutral-400 hover:text-neutral-700">
                 <X className="w-4 h-4" />
@@ -1847,6 +1886,28 @@ export default function App() {
 
               <div>
                 <label className="block font-medium text-neutral-700 mb-1">
+                  Display Currency
+                </label>
+                <select
+                  value={appState?.settings?.currency || 'USD'}
+                  onChange={async (e) => {
+                    await fetch('/api/settings', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ currency: e.target.value, openRouterApiKey: '__KEEP__' }),
+                    });
+                    await loadState();
+                  }}
+                  className="w-full px-3 py-2 rounded-xl border border-neutral-200 bg-white text-xs"
+                >
+                  <option value="USD">USD ($)</option>
+                  <option value="EUR">EUR (€)</option>
+                  <option value="NOK">NOK (kr)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-medium text-neutral-700 mb-1">
                   OpenHands Server URL
                 </label>
                 <input
@@ -1869,13 +1930,13 @@ export default function App() {
                   onClick={() => setSettingsOpen(false)}
                   className="px-3.5 py-2 rounded-xl border border-neutral-200 text-neutral-700 hover:bg-neutral-50"
                 >
-                  Lukk
+                  Close
                 </button>
                 <button
                   type="submit"
                   className="px-4 py-2 rounded-xl bg-neutral-900 text-white font-medium hover:bg-neutral-800"
                 >
-                  Lagre
+                  Save
                 </button>
               </div>
             </form>
@@ -2277,7 +2338,7 @@ export default function App() {
             <div className="px-5 py-4 border-b border-neutral-100 flex items-center justify-between">
               <div className="flex items-center gap-2 font-semibold text-sm">
                 <Activity className="w-4 h-4 text-emerald-600" />
-                Forbruk & Prisoversikt (OpenRouter)
+                Usage &amp; Cost (OpenRouter)
               </div>
               <button onClick={() => setUsageOpen(false)} className="text-neutral-400 hover:text-neutral-700">
                 <X className="w-4 h-4" />
@@ -2309,10 +2370,10 @@ export default function App() {
               </div>
 
               <div>
-                <div className="font-medium text-neutral-700 mb-2">Siste kall</div>
+                <div className="font-medium text-neutral-700 mb-2">Recent calls</div>
                 <div className="max-h-48 overflow-y-auto space-y-1.5">
                   {(appState?.usage?.history || []).length === 0 ? (
-                    <div className="text-neutral-400 text-center py-4">Ingen kall ennå</div>
+                    <div className="text-neutral-400 text-center py-4">No calls yet</div>
                   ) : (
                     appState.usage.history.slice(0, 15).map((h, i) => (
                       <div
@@ -2340,7 +2401,7 @@ export default function App() {
         <div className="fixed inset-0 bg-black/30 backdrop-blur-[2px] flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-2xl border border-neutral-200 shadow-2xl w-full max-w-md overflow-hidden">
             <div className="px-5 py-4 border-b border-neutral-100 flex items-center justify-between">
-              <div className="font-semibold text-sm">Customizations (Globale regler)</div>
+              <div className="font-semibold text-sm">Customizations (Global Rules)</div>
               <button onClick={() => setCustomOpen(false)} className="text-neutral-400 hover:text-neutral-700">
                 <X className="w-4 h-4" />
               </button>
@@ -2360,13 +2421,13 @@ export default function App() {
                   onClick={() => setCustomOpen(false)}
                   className="px-3.5 py-2 rounded-xl border border-neutral-200 text-neutral-700"
                 >
-                  Avbryt
+                  Cancel
                 </button>
                 <button
                   onClick={handleSaveCustomizations}
                   className="px-4 py-2 rounded-xl bg-neutral-900 text-white font-medium"
                 >
-                  Lagre regler
+                  Save rules
                 </button>
               </div>
             </div>
@@ -2379,7 +2440,7 @@ export default function App() {
         <div className="fixed inset-0 bg-black/30 backdrop-blur-[2px] flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-2xl border border-neutral-200 shadow-2xl w-full max-w-md overflow-hidden">
             <div className="px-5 py-4 border-b border-neutral-100 flex items-center justify-between">
-              <div className="font-semibold text-sm">Legg til prosjektmappe</div>
+              <div className="font-semibold text-sm">Add Project Folder</div>
               <button onClick={() => setNewProjOpen(false)} className="text-neutral-400 hover:text-neutral-700">
                 <X className="w-4 h-4" />
               </button>
@@ -2409,7 +2470,7 @@ export default function App() {
                   onClick={() => setNewProjOpen(false)}
                   className="px-3.5 py-2 rounded-xl border border-neutral-200"
                 >
-                  Avbryt
+                  Cancel
                 </button>
                 <button
                   type="submit"

@@ -1,0 +1,70 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+
+const { safeResolve, selectStrategyForTask, selectModelForTask } = require('../server/index.js');
+const { ReaManager } = require('../server/reaManager.js');
+const { TregManager } = require('../server/tregManager.js');
+
+test('safeResolve allows paths inside workspace and blocks traversal & sibling prefixes', () => {
+  const root = path.resolve('C:/tmp/ag-work');
+  assert.equal(
+    safeResolve(root, 'muse-clone/index.html'),
+    path.join(root, 'muse-clone', 'index.html')
+  );
+  assert.throws(() => safeResolve(root, '../secret.txt'));
+  assert.throws(() => safeResolve(root, '..\\ag-work-evil\\pwn.txt'));
+});
+
+test('selectStrategyForTask routes ai, rea, treg, and hybrid accurately', () => {
+  assert.equal(selectStrategyForTask('Build a habit tracker React app', false, false).primary, 'ai');
+  assert.equal(selectStrategyForTask('Inspect https://example.com and clone it', false, false).primary, 'rea');
+  assert.equal(selectStrategyForTask('Find local restaurants and SEO backlinks', false, false).primary, 'treg');
+  assert.equal(
+    selectStrategyForTask('Clone https://example.com and enrich with lead emails', false, false).primary,
+    'hybrid'
+  );
+
+  const missingCheck = selectStrategyForTask('Inspect https://example.com', false, false);
+  assert.ok(missingCheck.missing.length >= 1, 'flags disconnected REA');
+});
+
+test('selectModelForTask chooses lowest-cost model per stage', () => {
+  const mockStore = {
+    importedModels: [
+      { id: 'google/gemini-2.5-flash-lite' },
+      { id: 'deepseek/deepseek-chat-v3-0324' },
+      { id: 'deepseek/deepseek-r1-0528' },
+      { id: 'openai/gpt-4o-mini' },
+    ],
+  };
+
+  assert.equal(selectModelForTask('scan and summarize large rea export', mockStore).model, 'google/gemini-2.5-flash-lite');
+  assert.equal(selectModelForTask('debug why this crash happens', mockStore).model, 'deepseek/deepseek-r1-0528');
+  assert.equal(selectModelForTask('build a new React app and deploy', mockStore).model, 'deepseek/deepseek-chat-v3-0324');
+  assert.equal(selectModelForTask('hello quick question', mockStore).model, 'openai/gpt-4o-mini');
+});
+
+test('ReaManager filters tools cleanly by name only', () => {
+  const mgr = new ReaManager();
+  mgr.tools = [
+    { name: 'list_browser_targets', description: 'native helper' },
+    { name: 'inspect_web_page', description: 'inspects page' },
+    { name: 'analyze_javascript_application', description: 'js graph' },
+    { name: 'inspect_android_manifest', description: 'apk' },
+    { name: 'disassemble_function', description: 'binary' },
+  ];
+  assert.equal(mgr.getFilteredTools('web').length, 2);
+  assert.equal(mgr.getFilteredTools('js').length, 1);
+  assert.equal(mgr.getFilteredTools('android').length, 1);
+  assert.equal(mgr.getFilteredTools('native').length, 1);
+  assert.equal(mgr.getFilteredTools('all').length, 5);
+});
+
+test('TregManager uses X-Treg-Token header on REST proxy (never Authorization: Bearer)', () => {
+  const mgr = new TregManager();
+  const headers = mgr.getHeaders('secret-token-123');
+  assert.equal(headers['X-Treg-Token'], 'secret-token-123');
+  assert.equal(headers['Authorization'], undefined);
+  assert.equal(mgr.getToolDefinitions().length, 5);
+});

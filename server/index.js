@@ -57,6 +57,7 @@ const DEFAULT_STORE = {
     engine: 'openhands', // 'openhands' | 'openrouter'
     defaultModel: 'anthropic/claude-3.7-sonnet',
     approvalMode: 'ask', // 'turbo' | 'ask' (new installs start safe; users can opt into Turbo)
+    currency: 'USD', // 'USD' | 'NOK' | 'EUR'
     workspacePath: DEFAULT_WORKSPACE,
     nokRate: 10.8,
   },
@@ -2460,6 +2461,16 @@ function startServer(port = PORT) {
   return new Promise((resolve) => {
     const srv = app.listen(port, '127.0.0.1', () => {
       console.log(`Antigravity Open server running on http://localhost:${port}`);
+      // Auto-reconnect REA in the background if user previously enabled it
+      try {
+        const s = readStore();
+        if (s.settings.reaEnabled) {
+          reaManager
+            .connect(s.settings.reaPath)
+            .then((st) => console.log(`REA auto-connected (${st.activeToolCount} active tools)`))
+            .catch((err) => console.warn(`REA auto-connect skipped: ${err.message}`));
+        }
+      } catch {}
       resolve(srv);
     });
   });
@@ -2469,4 +2480,4 @@ if (require.main === module) {
   startServer(PORT);
 }
 
-module.exports = { app, startServer };
+module.exports = { app, startServer, safeResolve, selectStrategyForTask, selectModelForTask };

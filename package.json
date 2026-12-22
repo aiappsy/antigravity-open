@@ -9,6 +9,7 @@
   },
   "scripts": {
     "setup": "npm install && npm --prefix client install",
+    "test": "node --test",
     "dev": "concurrently \"npm run server\" \"npm run client\"",
     "start": "node server/index.js",
     "electron": "electron .",

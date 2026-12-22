@@ -15,7 +15,7 @@ const CATEGORY_MATCHERS = {
   web: /(web|browser|cdp|har|screenshot|webmcp)/i,
   js: /(javascript|electron|bundle|source_location|module_imports|export_shapes|asar)/i,
   android: /(android|apk|jadx|dex|manifest|smali|frida)/i,
-  native: /(native|binary|hopper|ghidra|ida|cutter|lldb|instruction|address|procedure|bookmark|comment|disassembl|symbol|import|export|macho|elf|pe)/i,
+  native: /(native|binary|hopper|ghidra|ida|cutter|lldb|instruction|address|procedure|bookmark|comment|disassembl|symbol|import|export|macho|elf|\bpe\b)/i,
 };
 
 function findBrowserExecutable() {
