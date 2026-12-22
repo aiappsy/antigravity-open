@@ -7,6 +7,7 @@ import FilesModal from './components/FilesModal.jsx';
 import PreviewPane from './components/PreviewPane.jsx';
 import DeployModal from './components/DeployModal.jsx';
 import TregModal from './components/TregModal.jsx';
+import ApprovalCard from './components/ApprovalCard.jsx';
 import {
   Plus,
   SearchCode,
@@ -78,6 +79,11 @@ function ToolCard({ tool }) {
             {tool.name?.startsWith('treg__') && (
               <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold uppercase tracking-wide">
                 TREG
+              </span>
+            )}
+            {['github_push', 'firebase_list_sites', 'firebase_deploy_isolated'].includes(tool.name) && (
+              <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-semibold uppercase tracking-wide">
+                DEPLOY
               </span>
             )}
             {tool.name?.startsWith('rea__')
@@ -161,6 +167,16 @@ export default function App() {
   const [deployFolder, setDeployFolder] = useState(null);
   const [tregOpen, setTregOpen] = useState(false);
   const [tregStatus, setTregStatus] = useState(null);
+  const [pendingApproval, setPendingApproval] = useState(null);
+
+  const handleApprovalDecision = async (approvalId, approved) => {
+    setPendingApproval(null);
+    await fetch(`/api/approvals/${approvalId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ approved }),
+    }).catch(() => {});
+  };
 
   const loadTregStatus = async () => {
     try {
@@ -750,20 +766,11 @@ export default function App() {
               );
             }
           } else if (evt.type === 'approval_request') {
-            // SECURITY (pairs with the server patch): in "Ask" mode the server
-            // pauses run_command until this round-trip is answered. Minimal
-            // implementation with window.confirm; replace with an inline
-            // approval card in the planned App.jsx refactor.
-            const approved = window.confirm(
-              `Agenten vil kjøre en kommando (krever godkjenning i "Ask"-modus):\n\n${
-                evt.args?.command || JSON.stringify(evt.args || {})
-              }\n\nKjør den?`
-            );
-            fetch(`/api/approvals/${evt.id}`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ approved }),
-            }).catch(() => {});
+            setPendingApproval({
+              id: evt.id,
+              name: evt.name,
+              args: evt.args,
+            });
           } else if (evt.type === 'tool_start') {
             setStreamingMsg((prev) => ({
               ...prev,
@@ -792,6 +799,7 @@ export default function App() {
       setErrorBanner(err.message);
     } finally {
       setStreamingMsg(null);
+      setPendingApproval(null);
       setSending(false);
     }
   };
@@ -1430,6 +1438,12 @@ export default function App() {
                   {streamingMsg.tools?.map((t) => (
                     <ToolCard key={t.id} tool={t} />
                   ))}
+                  {pendingApproval && (
+                    <ApprovalCard
+                      approval={pendingApproval}
+                      onDecision={handleApprovalDecision}
+                    />
+                  )}
                   {streamingMsg.content ? (
                     <div className="prose-ag text-sm text-neutral-800">
                       <ReactMarkdown remarkPlugins={[remarkGfm]}>{streamingMsg.content}</ReactMarkdown>
