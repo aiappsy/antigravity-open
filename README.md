@@ -1,55 +1,89 @@
-# Antigravity Open
+# Open Gravity
 
-**Reverse-engineer, enrich, build, preview & safely deploy apps for pennies — in one guided AI workbench.**
+**Inspect. Enrich. Build. Ship for pennies.**
 
-![Antigravity Open UI](docs/screenshot.png)
+![Open Gravity UI](docs/screenshot.png)
 
-Antigravity Open is an open-source, self-owned desktop & web workbench (Electron + React + Express) that combines **four things developers usually have to duct-tape together**:
+**Open Gravity** is an open-source, self-owned AI workbench (Electron + React + Express) built for developers who want the clean workflow of a modern agentic workspace — **with full model freedom, radical cost control, and zero lock-in.**
 
-1. **Cost-First Auto Model Routing (OpenRouter):** Import and search 400+ AI models. The **`Auto`** router picks the cheapest model suited to each step:
-   - Scanning & REA exports → `google/gemini-2.5-flash-lite` (`$0.10 / $0.40` per 1M tokens, 1M context)
-   - Building, editing & deploys → `deepseek/deepseek-chat-v3-0324` (`$0.25 / $1.00` per 1M tokens)
-   - Hard debugging & architecture → `deepseek/deepseek-r1-0528` (`$0.50 / $2.18` per 1M tokens)
-   - Quick questions & tweaks → `openai/gpt-4o-mini` (`$0.15 / $0.60` per 1M tokens)
-2. **Evidence-First Reverse Engineering ([REA](https://github.com/aiappsy/rea) MCP):** Paste any URL, `.apk`, `.asar`, or binary. Antigravity Open **auto-detects the target type**, launches a local Chrome/Edge debug browser (`127.0.0.1:9222`) for live websites, trims 288 MCP tools down to the active category (**~94% fewer tokens**), saves **100% untruncated evidence** + real `.png` screenshots to `workspace/rea-evidence/`, and auto-extracts runnable prototypes.
-3. **Pay-Per-Call Live Data & Media ([Treg](https://treg.to)):** Access 4,500+ external data APIs and AI media generators (SEO, backlinks, leads, local businesses, scraping, image/video/voice) via 5 compact tools — with **inline `Ask`-mode Approval Cards** before spending credits.
-4. **Side-by-Side Preview & Isolated Safe Deploys:** Built-in **resizable right-side Preview Pane**, **Workspace Files Explorer**, **GitHub push** (`gh` CLI), and **isolated Firebase multi-site Hosting** (`hosting:sites:create` + `deploy --only hosting:<site-id>`) that refuses to overwrite existing production apps.
+Instead of locking you into one vendor's expensive credits, Open Gravity combines **everything you need to go from a live URL or idea to a deployed app**:
 
 ---
 
-## Quick Start (3 Commands)
+### Core Features
+
+1. **Cost-First Auto Model Routing (OpenRouter)**
+   - Import and search **400+ AI models**, test live latency, and deploy defaults anytime.
+   - **`Auto` Model Router** picks the cheapest capable model for every single turn:
+     - Scanning & REA exports → `google/gemini-2.5-flash-lite` (`$0.10 / $0.40` per 1M, 1M context)
+     - Building, editing & deploys → `deepseek/deepseek-chat-v3-0324` (`$0.25 / $1.00` per 1M)
+     - Deep debugging & architecture → `deepseek/deepseek-r1-0528` (`$0.50 / $2.18` per 1M)
+     - Quick questions & tweaks → `openai/gpt-4o-mini` (`$0.15 / $0.60` per 1M)
+   - **Turn Cost Budget Guard** (default `$0.25`/turn): pauses with an inline **`BUDGET`** Approval Card before spending more.
+   - **USD / EUR / NOK** live cost display + **Stop** button to abort any running turn immediately.
+
+2. **Parallel Multi-Model Subagents (`spawn_subagents`)**
+   - Fans out up to **4 specialized worker agents in parallel** (`Promise.all`) — each auto-routed to the cheapest OpenRouter model for its subtask — and returns one combined report.
+
+3. **Targeted IDE Tools**
+   - **`edit_file`:** Surgical search-and-replace editing with compact `- / +` diff summaries (no full-file rewrites).
+   - **`grep_search`:** Fast recursive workspace search (skips `node_modules`, `.git`, `dist`).
+   - **Open MCP Plugin Registry** (`GET/POST/DELETE /api/mcp/servers`): Connect any standard MCP server (ships with `Filesystem`, `Persistent Memory`, and `Web Fetch` presets).
+
+4. **Evidence-First Reverse Engineering ([REA](https://github.com/aiappsy/rea) MCP)**
+   - Auto-detects target type (**Web**, **Electron/JS**, **Android APK**, **Native binary**) and auto-launches a Chrome/Edge debug browser (`127.0.0.1:9222`) for live URLs.
+   - Auto-reconnects on server boot, trims 288 MCP schemas down to the active category (**~94% fewer tokens**), saves **100% untruncated JSON evidence** + real **`.png` screenshots** to `workspace/rea-evidence/`, and auto-extracts runnable prototypes.
+
+5. **Pay-Per-Call Live Data & Media ([Treg](https://treg.to))**
+   - Plugs in **4,500+ external APIs and AI media generators** (SEO, backlinks, leads, local businesses, scraping, image/video/voice) via 5 compact tools — with inline **`Ask`** Approval Cards before paid calls.
+   - Works with both **`https://treg.to`** and self-hosted Treg instances.
+
+6. **Side-by-Side Preview & Isolated Safe Deploys**
+   - **Resizable right-side live Preview Pane** + **Workspace Files Explorer** (with Windows Explorer open button).
+   - **App Architect & Guiding Agent:** Recommends `AI Model Direct` vs `REA` vs `Treg Tools` vs `Hybrid` and renders one-click **`Next Step`** cards.
+   - **1-click & chat deploys** to **GitHub** (`gh` CLI), **isolated Firebase multi-site Hosting** (lists existing sites and blocks overwriting default/live apps), and **Vercel** (`vercel --prod`).
+   - Optional **OpenHands (Docker)** engine support and **Antigravity Sync**.
+
+---
+
+## Quick Start
 
 ### Prerequisites
 - **Node.js** `>= 22.23.4` (or `24.x` / `26.x LTS`) — required for REA MCP.
 - An **OpenRouter API key** (`sk-or-v1-...`).
-- *Optional:* `gh` CLI (GitHub deploy), `firebase` CLI (Firebase Hosting deploy), Docker Desktop (OpenHands engine).
+- *Optional:* `treg.to` token, `gh` CLI (GitHub deploy), `firebase` CLI (Firebase Hosting), `vercel` CLI (Vercel deploy), Docker Desktop (OpenHands).
 
-### Run as Web App
+### Web App
 ```bash
 git clone https://github.com/aiappsy/antigravity-open.git
 cd antigravity-open
 npm run setup
 npm run dev
 ```
-Open **http://localhost:5173/**, click **Settings**, paste your **OpenRouter API key**, and click **Import Models**.
+Open **http://localhost:5173/**, click **Settings**, paste your **OpenRouter API key**, and click **Import models**.
 
-### Run as Desktop App (Electron)
+### Desktop App (Electron)
 ```bash
 npm run desktop
 ```
 
-### Run Production Build (Single Port)
+### Build Windows Installer / Portable
 ```bash
+npm run dist:win
+```
+
+### Production Single-Port Build & Tests
+```bash
+npm test
 npm run build
 npm start
 ```
-Serves both the API and compiled UI on **http://127.0.0.1:3456**.
 
 ---
 
 ## Environment Variables (Optional)
 
-Copy `.env.example` to `.env` if you prefer environment-based config:
+Copy `.env.example` to `.env` if you prefer environment-based configuration:
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
@@ -62,12 +96,13 @@ Copy `.env.example` to `.env` if you prefer environment-based config:
 ---
 
 ## Security Defaults
-- Server binds **strictly to `127.0.0.1`** and validates `Host` / `Origin` headers to prevent DNS rebinding and cross-site requests.
-- **`Ask` mode** is the default for new installs — shell commands, GitHub pushes, Firebase deploys, and paid `treg__call` requests pause with an inline **Approval Card** before executing.
-- Firebase Hosting deploys enforce **isolated multi-site mode** so a project's default/existing live sites are never overwritten silently.
-- Local secrets (`data/store.json`, `.env`), `workspace/`, and `shared-knowledge/` are gitignored.
+- Server binds **strictly to `127.0.0.1`** and validates `Host` / `Origin` headers to block DNS rebinding and cross-site requests.
+- **`Ask` mode** is default on new installs — shell commands, GitHub pushes, Firebase deploys, paid `treg__call` requests, and turn budget cap overages pause with an inline **Approval Card**.
+- Firebase deploys enforce **isolated multi-site mode** so existing live sites are never silently overwritten.
+- Secrets (`data/store.json`, `.env`), `workspace/`, `shared-knowledge/`, and `release/` are gitignored.
 
 ---
 
 ## License
-MIT © 2026 Antigravity Open Contributors
+
+Released under the [MIT License](LICENSE) © 2026 Open Gravity Contributors.
