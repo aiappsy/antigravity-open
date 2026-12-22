@@ -142,13 +142,16 @@ class TregManager {
     return `\n\n--- Treg Tool Catalog (${baseUrl}) ---\nWhen a task needs live structured data (leads, people, companies, local businesses, SEO/backlinks, social posts, scraping, ads) or AI media generation, use treg__catalog_search first, inspect the price and schema with treg__catalog_get, then call it with treg__call.`;
   }
 
-  // Try MCP HTTP endpoint first if available, else clean REST proxy calls
+  // Try MCP HTTP endpoint (uses Authorization: Bearer) — REST /call/ uses X-Treg-Token
   async callMcp(baseUrl, token, toolName, args = {}) {
+    const mcpHeaders = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+    };
+    if (token) mcpHeaders['Authorization'] = `Bearer ${token}`;
     const r = await fetch(`${baseUrl}/mcp/`, {
       method: 'POST',
-      headers: this.getHeaders(token, {
-        Accept: 'application/json, text/event-stream',
-      }),
+      headers: mcpHeaders,
       body: JSON.stringify({
         jsonrpc: '2.0',
         id: Date.now(),
