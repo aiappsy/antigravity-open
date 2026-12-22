@@ -3,6 +3,9 @@ const path = require('path');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
 
+// Scope the filesystem preset to workspace/ only — never the app root, which holds data/store.json (API keys).
+const WORKSPACE_DIR = path.join(__dirname, '..', 'workspace');
+
 const CURATED_PRESETS = [
   {
     id: 'filesystem-extra',
@@ -10,8 +13,8 @@ const CURATED_PRESETS = [
     description: 'Official MCP server for structured directory access across an approved folder.',
     command: process.platform === 'win32' ? 'cmd.exe' : 'npx',
     args: process.platform === 'win32'
-      ? ['/d', '/s', '/c', 'npx', '-y', '@modelcontextprotocol/server-filesystem', '.']
-      : ['-y', '@modelcontextprotocol/server-filesystem', '.'],
+      ? ['/d', '/s', '/c', 'npx', '-y', '@modelcontextprotocol/server-filesystem', WORKSPACE_DIR]
+      : ['-y', '@modelcontextprotocol/server-filesystem', WORKSPACE_DIR],
   },
   {
     id: 'memory',
@@ -23,13 +26,13 @@ const CURATED_PRESETS = [
       : ['-y', '@modelcontextprotocol/server-memory'],
   },
   {
-    id: 'fetch',
-    name: 'Web Fetch (MCP)',
-    description: 'Lightweight webpage-to-Markdown fetcher without needing a full browser.',
+    id: 'sequential-thinking',
+    name: 'Sequential Thinking (MCP)',
+    description: 'Structured step-by-step reasoning tool for planning complex multi-step tasks.',
     command: process.platform === 'win32' ? 'cmd.exe' : 'npx',
     args: process.platform === 'win32'
-      ? ['/d', '/s', '/c', 'npx', '-y', '@modelcontextprotocol/server-fetch']
-      : ['-y', '@modelcontextprotocol/server-fetch'],
+      ? ['/d', '/s', '/c', 'npx', '-y', '@modelcontextprotocol/server-sequential-thinking']
+      : ['-y', '@modelcontextprotocol/server-sequential-thinking'],
   },
 ];
 

@@ -28,7 +28,7 @@ Instead of locking you into one vendor's expensive credits, Open Gravity combine
 3. **Targeted IDE Tools**
    - **`edit_file`:** Surgical search-and-replace editing with compact `- / +` diff summaries (no full-file rewrites).
    - **`grep_search`:** Fast recursive workspace search (skips `node_modules`, `.git`, `dist`).
-   - **Open MCP Plugin Registry** (`GET/POST/DELETE /api/mcp/servers`): Connect any standard MCP server (ships with `Filesystem`, `Persistent Memory`, and `Web Fetch` presets).
+   - **Open MCP Plugin Registry** (`GET/POST/DELETE /api/mcp/servers`): Connect any standard MCP server (ships with `Filesystem` (scoped to `workspace/`), `Persistent Memory`, and `Sequential Thinking` presets).
 
 4. **Evidence-First Reverse Engineering ([REA](https://github.com/aiappsy/rea) MCP)**
    - Auto-detects target type (**Web**, **Electron/JS**, **Android APK**, **Native binary**) and auto-launches a Chrome/Edge debug browser (`127.0.0.1:9222`) for live URLs.

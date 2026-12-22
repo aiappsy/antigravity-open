@@ -1446,7 +1446,7 @@ export default function App() {
                       )}
                       {m.costUsd !== undefined && (
                         <span>
-                          {formatNok(m.costUsd, nokRate)} (${m.costUsd.toFixed(5)})
+                          {formatCost(m.costUsd, appState?.settings?.currency || 'USD', nokRate)} (${m.costUsd.toFixed(5)})
                         </span>
                       )}
                       {m.tokens && (
