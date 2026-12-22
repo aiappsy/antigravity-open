@@ -55,8 +55,8 @@ Instead of locking you into one vendor's expensive credits, Open Gravity combine
 
 ### Web App
 ```bash
-git clone https://github.com/aiappsy/antigravity-open.git
-cd antigravity-open
+git clone https://github.com/aiappsy/open-gravity.git
+cd open-gravity
 npm run setup
 npm run dev
 ```
