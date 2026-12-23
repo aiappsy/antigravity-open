@@ -65,6 +65,12 @@ const workspaceOpenSchema = z.object({
   subpath: z.string().max(1024).optional().nullable(),
 });
 
+const workspaceUploadSchema = z.object({
+  projectId: z.string().max(128).optional().nullable(),
+  filename: z.string().trim().min(1, 'filename is required').max(255),
+  contentBase64: z.string().min(1, 'contentBase64 is required'),
+});
+
 const deployGithubSchema = z
   .object({
     folder: z.string().trim().min(1).max(256).optional(),
@@ -192,6 +198,7 @@ module.exports = {
   approvalSchema,
   checkpointRestoreSchema,
   workspaceOpenSchema,
+  workspaceUploadSchema,
   deployGithubSchema,
   deployFirebaseSchema,
   deployVercelSchema,

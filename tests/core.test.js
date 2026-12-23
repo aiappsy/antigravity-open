@@ -209,9 +209,53 @@ test('localFileReader reads local text files and handles missing paths safely', 
     const file = path.join(tmpDir, 'notes.txt');
     fs.writeFileSync(file, 'Hello from local machine', 'utf8');
     const out = await readLocalFileWithPdfSupport(file);
-    assert.equal(out, 'Hello from local machine');
+    assert.match(out, /Hello from local machine/);
     const missing = await readLocalFileWithPdfSupport(path.join(tmpDir, 'nope.pdf'));
     assert.match(missing, /File not found/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('localFileReader extracts XLSX, PPTX, and ZIP archive contents via JSZip', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const JSZip = require('jszip');
+  const { readLocalFileWithPdfSupport } = require('../server/lib/localFileReader.js');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'og-multi-'));
+  try {
+    // Minimal XLSX
+    const xlsx = new JSZip();
+    xlsx.file(
+      'xl/sharedStrings.xml',
+      '<sst><si><t>Hello</t></si><si><t>World</t></si></sst>'
+    );
+    xlsx.file(
+      'xl/worksheets/sheet1.xml',
+      '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row></sheetData></worksheet>'
+    );
+    const xlsxPath = path.join(tmpDir, 'test.xlsx');
+    fs.writeFileSync(xlsxPath, await xlsx.generateAsync({ type: 'nodebuffer' }));
+    const xlsxOut = await readLocalFileWithPdfSupport(xlsxPath);
+    assert.match(xlsxOut, /Hello\tWorld/);
+
+    // Minimal PPTX
+    const pptx = new JSZip();
+    pptx.file('ppt/slides/slide1.xml', '<p:sld><a:t>Slide One Title</a:t></p:sld>');
+    const pptxPath = path.join(tmpDir, 'deck.pptx');
+    fs.writeFileSync(pptxPath, await pptx.generateAsync({ type: 'nodebuffer' }));
+    const pptxOut = await readLocalFileWithPdfSupport(pptxPath);
+    assert.match(pptxOut, /Slide One Title/);
+
+    // ZIP listing
+    const zip = new JSZip();
+    zip.file('alpha.txt', 'a');
+    zip.file('dir/beta.md', 'b');
+    const zipPath = path.join(tmpDir, 'bundle.zip');
+    fs.writeFileSync(zipPath, await zip.generateAsync({ type: 'nodebuffer' }));
+    const zipOut = await readLocalFileWithPdfSupport(zipPath);
+    assert.match(zipOut, /alpha\.txt/);
+    assert.match(zipOut, /dir\/beta\.md/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

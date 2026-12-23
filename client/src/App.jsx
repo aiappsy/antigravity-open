@@ -39,6 +39,7 @@ import {
   RefreshCw,
   AlertCircle,
   Square,
+  Paperclip,
 } from 'lucide-react';
 
 function formatCost(usd, currency = 'USD', nokRate = 10.8, eurRate = 0.92) {
@@ -155,6 +156,8 @@ export default function App() {
   const [approvalMode, setApprovalMode] = useState('ask');
 
   const [input, setInput] = useState('');
+  const [attachments, setAttachments] = useState([]);
+  const [uploadingFile, setUploadingFile] = useState(false);
   const [sending, setSending] = useState(false);
   const [streamingMsg, setStreamingMsg] = useState(null);
   const [errorBanner, setErrorBanner] = useState('');
@@ -642,9 +645,58 @@ export default function App() {
     await loadState();
   };
 
+  const handleFileUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+    if (file.size > 7 * 1024 * 1024) {
+      setErrorBanner('File is too large (max 7 MB via upload button). For larger local files, paste the path directly.');
+      return;
+    }
+    setUploadingFile(true);
+    setErrorBanner('');
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to read file.'));
+        reader.readAsDataURL(file);
+      });
+      const contentBase64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+      const res = await fetch('/api/workspace/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectId: activeProjectId,
+          filename: file.name,
+          contentBase64,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'Upload failed.');
+      }
+      setAttachments((prev) => [...prev, data]);
+    } catch (err) {
+      setErrorBanner(err.message || 'Upload failed.');
+    } finally {
+      setUploadingFile(false);
+    }
+  };
+
   const handleSend = async () => {
-    const text = input.trim();
-    if (!text || sending) return;
+    const baseText = input.trim();
+    if ((!baseText && attachments.length === 0) || sending) return;
+    const attachmentBlock = attachments.length
+      ? attachments
+          .map(
+            (a) =>
+              `\n\n---\n**Attached file:** \`${a.savedPath}\` (${a.kind})\n${a.extractedText || ''}`
+          )
+          .join('')
+      : '';
+    const text = `${baseText || 'Please inspect and summarize the attached file(s).'}${attachmentBlock}`;
+    setAttachments([]);
     setErrorBanner('');
 
     if (!appState?.settings?.hasApiKey) {
@@ -1502,6 +1554,27 @@ export default function App() {
         {/* ---------- BOTTOM FLOATING COMPOSER (Antigravity Style) ---------- */}
         <div className="px-4 pb-4 pt-2 shrink-0">
           <div className="max-w-3xl mx-auto rounded-2xl border border-neutral-200/90 bg-white shadow-[0_2px_12px_rgba(0,0,0,0.04)] focus-within:border-neutral-300 transition">
+            {attachments.length > 0 && (
+              <div className="px-3.5 pt-2.5 flex flex-wrap gap-1.5">
+                {attachments.map((att, idx) => (
+                  <span
+                    key={`${att.relativePath}-${idx}`}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-neutral-100 border border-neutral-200 text-[11px] text-neutral-700"
+                  >
+                    <Paperclip className="w-3 h-3 text-neutral-500" />
+                    <span className="max-w-[180px] truncate">{att.filename}</span>
+                    <button
+                      type="button"
+                      onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                      aria-label={`Remove ${att.filename}`}
+                      className="text-neutral-400 hover:text-neutral-700"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
             <textarea
               rows={2}
               value={input}
@@ -1517,8 +1590,24 @@ export default function App() {
             />
 
             <div className="px-3 pb-2.5 flex items-center justify-between gap-2">
-              {/* Left: Auto Router Toggle + Model Dropdown */}
+              {/* Left: Upload + Auto Router Toggle + Model Dropdown */}
               <div className="relative flex items-center gap-1.5" ref={modelMenuRef}>
+                <label
+                  className="p-1.5 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-600 cursor-pointer transition flex items-center justify-center"
+                  title="Upload any file (PDF, DOCX, XLSX, PPTX, ODS, CSV, TXT, code, ZIP, images)"
+                  aria-label="Upload file"
+                >
+                  {uploadingFile ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Paperclip className="w-3.5 h-3.5" />
+                  )}
+                  <input
+                    type="file"
+                    onChange={handleFileUpload}
+                    className="hidden"
+                  />
+                </label>
                 <button
                   type="button"
                   onClick={() => setAutoModel((v) => !v)}

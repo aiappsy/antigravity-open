@@ -1,7 +1,13 @@
 const fs = require('fs');
 const path = require('path');
 const { exec } = require('child_process');
-const { validateBody, checkpointRestoreSchema, workspaceOpenSchema } = require('../lib/schemas');
+const {
+  validateBody,
+  checkpointRestoreSchema,
+  workspaceOpenSchema,
+  workspaceUploadSchema,
+} = require('../lib/schemas');
+const { readLocalFileWithPdfSupport, classifyFileKind } = require('../lib/localFileReader');
 
 const PREVIEW_CSP = [
   "default-src 'self' data: blob: https:",
@@ -64,6 +70,32 @@ function registerWorkspaceRoutes(app, deps) {
       res.json({ ok: true, path: target });
     } catch (err) {
       res.status(403).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/workspace/upload', validateBody(workspaceUploadSchema), async (req, res) => {
+    const { root } = resolveProjectRoot(req.body?.projectId);
+    const rawName = path.basename(String(req.body.filename || 'upload.bin'));
+    const safeName = rawName.replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^\.+/, '') || 'upload.bin';
+    const relPath = path.join('uploads', `${Date.now()}_${safeName}`);
+    try {
+      const target = safeResolve(root, relPath);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      const buffer = Buffer.from(req.body.contentBase64, 'base64');
+      fs.writeFileSync(target, buffer);
+      const ext = path.extname(safeName).toLowerCase();
+      const extractedText = await readLocalFileWithPdfSupport(target, 16_000);
+      res.json({
+        ok: true,
+        filename: rawName,
+        relativePath: relPath.replace(/\\/g, '/'),
+        savedPath: target,
+        size: buffer.length,
+        kind: classifyFileKind(ext),
+        extractedText,
+      });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err.message });
     }
   });
 
