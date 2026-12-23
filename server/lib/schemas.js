@@ -47,9 +47,12 @@ const modelRecommendSchema = z
   })
   .passthrough();
 
-const testKeySchema = z.object({
-  apiKey: z.string().max(512).optional(),
-});
+const testKeySchema = z
+  .object({
+    openRouterApiKey: z.string().max(512).optional(),
+    apiKey: z.string().max(512).optional(),
+  })
+  .passthrough();
 
 const approvalSchema = z.object({
   approved: z.boolean(),

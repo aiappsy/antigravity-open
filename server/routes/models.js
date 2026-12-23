@@ -148,7 +148,7 @@ function registerCoreAndModelRoutes(app, deps) {
     });
   });
 
-  app.post('/api/models/import', async (req, res) => {
+  app.post('/api/models/import', validateBody(testKeySchema), async (req, res) => {
     const store = readStore();
     const apiKey = (req.body?.openRouterApiKey || '').trim() || store.settings.openRouterApiKey;
     if (!apiKey) {

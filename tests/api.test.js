@@ -129,3 +129,17 @@ test('R12: approval gate fails closed on timeout and resolves via POST /api/appr
   assert.equal(res.status, 200);
   assert.equal(await pending, true);
 });
+
+test('POST /api/test-key accepts openRouterApiKey field without Zod stripping it', async () => {
+  const res = await fetch(`${baseUrl}/api/test-key`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Local-Auth': sessionToken,
+    },
+    body: JSON.stringify({ openRouterApiKey: 'sk-or-invalid-smoke-test' }),
+  });
+  const data = await res.json();
+  // Must NOT return "No OpenRouter API key provided." — it reached OpenRouter and failed auth
+  assert.notEqual(data.error, 'No OpenRouter API key provided.');
+});
