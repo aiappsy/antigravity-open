@@ -35,6 +35,40 @@ function parseCliJson(stdout) {
   }
 }
 
+// The firebase CLI often only prints "See firebase-debug.log". Pull the real
+// reason out of that log so the agent/UI can show it and react properly.
+function readDebugError(cwd) {
+  try {
+    const p = path.join(cwd, 'firebase-debug.log');
+    if (!fs.existsSync(p)) return '';
+    const lines = fs.readFileSync(p, 'utf8').split(/\r?\n/).slice(-200);
+    const hit = [...lines].reverse().find((l) => /FirebaseError:|"message":"/.test(l));
+    if (!hit) return '';
+    const m = hit.match(/FirebaseError:\s*(.+)$/) || hit.match(/"message":"([^"]+)"/);
+    return m ? m[1].trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+function explainFailure(output, cwd) {
+  const reason = readDebugError(cwd) || String(output || '').split(/\r?\n/).filter(Boolean).slice(-6).join('\n');
+  let advice = '';
+  if (/project quota/i.test(reason)) {
+    advice =
+      'Your Google account has hit its Google Cloud PROJECT QUOTA, so no new project can be created. Options: (1) reuse an existing Firebase project that hosts no other apps, with a new dedicated Hosting site; (2) delete unused projects at https://console.cloud.google.com/cloud-resource-manager (they keep counting for 30 days while pending deletion); (3) request more quota at https://support.google.com/code/contact/project_quota_increase.';
+  } else if (/already exists|ALREADY_EXISTS|not available/i.test(reason)) {
+    advice = 'That ID is taken globally. Retry with a more unique ID (e.g. add a random suffix).';
+  } else if (/billing|Blaze/i.test(reason)) {
+    advice = 'This feature needs the Blaze (pay-as-you-go) plan on the project. Upgrade in the Firebase Console > Usage and billing.';
+  } else if (/permission|PERMISSION_DENIED|403/i.test(reason)) {
+    advice = 'The logged-in Firebase account lacks permission. Run `firebase login --reauth` or use a project you own.';
+  } else if (/not been used|is disabled|SERVICE_DISABLED|enable it/i.test(reason)) {
+    advice = 'A required Google API/service is not enabled yet (e.g. Firestore, Storage, RTDB). Open the Firebase Console once for that product and click Get started, then retry.';
+  }
+  return `${reason}${advice ? `\nWhat to do: ${advice}` : ''}`;
+}
+
 function slugify(v) {
   return String(v || '')
     .trim()
@@ -363,7 +397,7 @@ async function deployHosting(opts) {
       60_000
     );
     if (!createRes.ok && !/already exists/i.test(createRes.output)) {
-      throw new Error(`Could not create isolated site "${hostingSiteId}": ${createRes.output.slice(0, 800)}`);
+      throw new Error(`Could not create isolated site "${hostingSiteId}": ${explainFailure(createRes.output, targetDir)}`);
     }
     note(`Created dedicated Hosting site ${hostingSiteId}`);
   }
@@ -391,7 +425,7 @@ async function deployHosting(opts) {
     targetDir,
     600_000
   );
-  if (!result.ok) throw new Error(`Firebase deploy failed:\n${result.output.slice(-3000)}`);
+  if (!result.ok) throw new Error(`Firebase deploy failed: ${explainFailure(result.output, targetDir)}`);
   const urlMatch = result.output.match(/Hosting URL:\s*(https:\/\/[^\s]+)/i);
   return {
     ok: true,
@@ -450,7 +484,7 @@ async function deployBackend(opts) {
     targetDir,
     300_000
   );
-  if (!result.ok) throw new Error(`Rules deploy failed:\n${result.output.slice(-3000)}`);
+  if (!result.ok) throw new Error(`Rules deploy failed: ${explainFailure(result.output, targetDir)}`);
   return { ok: true, firebaseProjectId, deployed: only, log: result.output.slice(-3000) };
 }
 
@@ -470,7 +504,7 @@ async function createProject(opts) {
     180_000
   );
   if (!created.ok && !/already exists/i.test(created.output)) {
-    throw new Error(`Project creation failed:\n${created.output.slice(-1500)}`);
+    throw new Error(`Project creation failed: ${explainFailure(created.output, cwd)}`);
   }
   const steps = [`Created Firebase project ${projectId}`];
   if (opts.createFirestore !== false) {
@@ -480,7 +514,7 @@ async function createProject(opts) {
       cwd,
       120_000
     );
-    steps.push(db.ok ? `Created Firestore (default) in ${location}` : `Firestore not created: ${db.output.slice(0, 300)}`);
+    steps.push(db.ok ? `Created Firestore (default) in ${location}` : `Firestore not created: ${explainFailure(db.output, cwd)}`);
   }
   return {
     ok: true,

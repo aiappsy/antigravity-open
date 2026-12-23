@@ -394,7 +394,14 @@ async function executeDeployTool(fnName, args, workspaceRoot, projectId) {
     }
     const projects = d.firebase.projects || [];
     if (!projects.length) return 'No Firebase projects found on this account.';
-    return `Accessible Firebase projects:\n${projects.map((p) => `- ${p.projectId} (${p.displayName})`).join('\n')}`;
+    const withSites = await Promise.all(
+      projects.map(async (p) => {
+        const sites = await firebaseDeploy.listSites(runCli, p.projectId, DEFAULT_WORKSPACE).catch(() => []);
+        const others = sites.filter((s) => s.siteId !== p.projectId.toLowerCase());
+        return `- ${p.projectId} (${p.displayName}) — ${sites.length} Hosting site(s)${others.length ? `, ${others.length} extra app site(s): ${others.slice(0, 4).map((s) => s.siteId).join(', ')}${others.length > 4 ? '…' : ''}` : ''}`;
+      })
+    );
+    return `Accessible Firebase projects (rules/Auth/Firestore are project-wide; prefer a project with no other apps for apps that need their own backend):\n${withSites.join('\n')}`;
   }
   if (fnName === 'firebase_list_sites') {
     const id = String(args.firebaseProjectId || '').trim();

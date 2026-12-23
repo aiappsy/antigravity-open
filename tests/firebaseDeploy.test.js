@@ -3,7 +3,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { detectBuildPlan, deployBackend } = require('../server/lib/firebaseDeploy');
+const { detectBuildPlan, deployBackend, createProject } = require('../server/lib/firebaseDeploy');
 
 function fixture(files) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'og-fb-'));
@@ -44,6 +44,17 @@ test('detectBuildPlan flags Next.js route handlers as next-ssr and detects Vite/
   assert.deepStrictEqual(
     [detectBuildPlan(html).framework, detectBuildPlan(html).publicDir],
     ['static', '.']
+  );
+});
+
+test('createProject surfaces the real reason from firebase-debug.log with actionable advice', async () => {
+  const dir = fixture({
+    'firebase-debug.log':
+      '[debug] x\n[debug] FirebaseError: The project cannot be created because you have exceeded your allotted project quota.\n[error] Error: Failed to create project. See firebase-debug.log for more info.\n',
+  });
+  const runCli = async () => ({ ok: false, stdout: '', output: 'Error: Failed to create project. See firebase-debug.log' });
+  await assert.rejects(createProject({ runCli, cwd: dir, projectId: 'chatwave-prod' }), (e) =>
+    /project quota/i.test(e.message) && /What to do/.test(e.message)
   );
 });
 
