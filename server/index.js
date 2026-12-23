@@ -2377,8 +2377,8 @@ app.post('/api/workspace/open', (req, res) => {
 });
 
 // ---------- Deploy Center (GitHub + Firebase Hosting via local authenticated CLIs) ----------
-// runCli uses PowerShell on Windows and bash elsewhere, so stderr redirection must match the shell.
-const NULL_STDERR = process.platform === 'win32' ? '2>$null' : '2>/dev/null';
+// runCli (child_process.exec) already captures stdout and stderr separately, so no
+// shell-specific stderr redirection is needed — commands are identical on Windows, macOS and Linux.
 function runCli(command, cwd, timeoutMs = 120_000) {
   return new Promise((resolve) => {
     exec(
@@ -2405,7 +2405,7 @@ function runCli(command, cwd, timeoutMs = 120_000) {
 app.get('/api/deploy/status', async (req, res) => {
   const [ghAuth, fbList, vcWho] = await Promise.all([
     runCli('gh auth status 2>&1', DEFAULT_WORKSPACE, 10_000),
-    runCli(`firebase projects:list --json ${NULL_STDERR}`, DEFAULT_WORKSPACE, 15_000),
+    runCli('firebase projects:list --json', DEFAULT_WORKSPACE, 15_000),
     runCli('vercel whoami 2>&1', DEFAULT_WORKSPACE, 10_000),
   ]);
 
@@ -2551,7 +2551,7 @@ app.get('/api/deploy/firebase/sites', async (req, res) => {
     return res.status(400).json({ ok: false, error: 'Invalid Firebase Project ID.' });
   }
   const result = await runCli(
-    `firebase hosting:sites:list --project ${firebaseProjectId} --json ${NULL_STDERR}`,
+    `firebase hosting:sites:list --project ${firebaseProjectId} --json`,
     DEFAULT_WORKSPACE,
     20_000
   );
@@ -2616,7 +2616,7 @@ app.post('/api/deploy/firebase', async (req, res) => {
 
   // Create dedicated site if it doesn't exist yet (safe no-op check via sites:list)
   const listRes = await runCli(
-    `firebase hosting:sites:list --project ${firebaseProjectId} --json ${NULL_STDERR}`,
+    `firebase hosting:sites:list --project ${firebaseProjectId} --json`,
     targetDir,
     20_000
   );

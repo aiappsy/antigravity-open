@@ -8,13 +8,13 @@ const { TregManager } = require('../server/tregManager.js');
 const { McpRegistry } = require('../server/mcpRegistry.js');
 
 test('safeResolve allows paths inside workspace and blocks traversal & sibling prefixes', () => {
-  const root = path.resolve('C:/tmp/ag-work');
+  const root = path.join(require('node:os').tmpdir(), 'ag-work');
   assert.equal(
     safeResolve(root, 'muse-clone/index.html'),
     path.join(root, 'muse-clone', 'index.html')
   );
   assert.throws(() => safeResolve(root, '../secret.txt'));
-  assert.throws(() => safeResolve(root, '..\\ag-work-evil\\pwn.txt'));
+  assert.throws(() => safeResolve(root, path.join('..', 'ag-work-evil', 'pwn.txt')));
 });
 
 test('selectStrategyForTask routes ai, rea, treg, and hybrid accurately', () => {
@@ -68,6 +68,13 @@ test('TregManager uses X-Treg-Token header on REST proxy (never Authorization: B
   assert.equal(headers['X-Treg-Token'], 'secret-token-123');
   assert.equal(headers['Authorization'], undefined);
   assert.equal(mgr.getToolDefinitions().length, 5);
+});
+
+test('server CLI commands contain no shell-specific stderr redirection (cross-platform)', () => {
+  const fs = require('node:fs');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server', 'index.js'), 'utf8');
+  assert.equal(/2>\$null/.test(src), false, 'PowerShell-only 2>$null found');
+  assert.equal(/2>\/dev\/null/.test(src), false, 'bash-only 2>/dev/null found');
 });
 
 test('buildCompactDiff produces clean +/- diff lines', () => {
