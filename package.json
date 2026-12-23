@@ -1,28 +1,34 @@
 {
-  "name": "antigravity-openhands",
-  "version": "1.0.0",
-  "description": "Antigravity-inspired UI on top of OpenHands with full OpenRouter BYOK support",
+  "name": "open-gravity",
+  "version": "0.1.0",
+  "description": "Open Gravity — Open-source Antigravity alternative with OpenRouter BYOK, Auto-Routing, REA MCP, Treg tools, and isolated deploys",
   "main": "electron/main.js",
   "private": true,
+  "workspaces": [
+    "client"
+  ],
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "scripts": {
-    "setup": "npm install && npm --prefix client install",
+    "setup": "npm install",
     "test": "node --test",
+    "lint": "eslint .",
+    "format": "prettier --write \"server/**/*.js\" \"client/src/**/*.{js,jsx}\" \"electron/**/*.js\" \"tests/**/*.js\"",
+    "format:check": "prettier --check \"server/**/*.js\" \"client/src/**/*.{js,jsx}\" \"electron/**/*.js\" \"tests/**/*.js\"",
     "dev": "concurrently \"npm run server\" \"npm run client\"",
     "start": "node server/index.js",
     "electron": "electron .",
     "desktop": "npm run build && electron .",
     "dist:win": "npm run build && npx electron-builder --win --dir",
     "server": "node server/index.js",
-    "client": "npm --prefix client run dev",
-    "build": "npm --prefix client run build",
+    "client": "npm run dev --workspace client",
+    "build": "npm run build --workspace client",
     "start:openhands": "powershell -ExecutionPolicy Bypass -File ./start-openhands.ps1"
   },
   "build": {
-    "appId": "com.antigravity.open",
-    "productName": "Antigravity Open",
+    "appId": "com.opengravity.app",
+    "productName": "Open Gravity",
     "directories": {
       "output": "release"
     },
@@ -48,6 +54,12 @@
     "express": "^4.21.2"
   },
   "devDependencies": {
-    "electron": "^45.6.0"
+    "@eslint/js": "^9.39.5",
+    "electron": "^45.6.0",
+    "eslint": "^9.39.5",
+    "eslint-plugin-react": "^7.37.5",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.1",
+    "prettier": "^3.10.3"
   }
 }

@@ -98,3 +98,28 @@ test('McpRegistry exposes presets and isolates tool prefixes safely', () => {
   assert.ok(reg.findTool('mcp_demo__ping'));
   assert.equal(reg.findTool('mcp_other__ping'), null);
 });
+
+test('secrets helper encrypts and decrypts API keys when safeStorage backend is active', () => {
+  const secrets = require('../server/lib/secrets.js');
+  secrets.configureSecretBackend(null);
+  assert.equal(secrets.getSecretStorageMode(), 'plaintext');
+  assert.equal(secrets.encryptSecret('sk-test-123'), 'sk-test-123');
+
+  secrets.configureSecretBackend({
+    isAvailable: () => true,
+    encrypt: (str) => Buffer.from(`enc:${str}`, 'utf8'),
+    decrypt: (buf) => buf.toString('utf8').replace(/^enc:/, ''),
+  });
+  assert.equal(secrets.getSecretStorageMode(), 'safeStorage');
+  const wrapped = secrets.encryptStoreSecrets({
+    settings: { openRouterApiKey: 'sk-test-123', tregToken: 'treg-tok-456', currency: 'USD' },
+  });
+  assert.equal(wrapped.settings.openRouterApiKey.__enc, 'safeStorage');
+  assert.equal(wrapped.settings.tregToken.__enc, 'safeStorage');
+  assert.equal(wrapped.settings.currency, 'USD');
+
+  const restored = secrets.decryptStoreSecrets(wrapped);
+  assert.equal(restored.settings.openRouterApiKey, 'sk-test-123');
+  assert.equal(restored.settings.tregToken, 'treg-tok-456');
+  secrets.configureSecretBackend(null);
+});

@@ -1,0 +1,19 @@
+name: Feature Request
+description: Suggest an improvement or new capability for Open Gravity
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or goal
+      description: What workflow or pain point does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe how you'd like it to work.
+    validations:
+      required: true

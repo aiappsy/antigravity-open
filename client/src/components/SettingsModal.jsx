@@ -75,7 +75,9 @@ export default function SettingsModal({
               </button>
             </div>
             <p className="text-[11px] text-neutral-400 mt-1">
-              Stored locally only (or via OPENROUTER_API_KEY env var on deploy).
+              {appState?.settings?.secretStorageMode === 'safeStorage'
+                ? 'Encrypted at rest via OS safeStorage (desktop mode).'
+                : 'Web mode: stored locally in data/store.json (plaintext, gitignored). Use Electron desktop mode or OPENROUTER_API_KEY env var for encrypted/ephemeral storage.'}
             </p>
           </div>
 

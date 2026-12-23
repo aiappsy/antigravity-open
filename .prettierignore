@@ -1,0 +1,7 @@
+node_modules/
+client/dist/
+workspace/
+data/
+release/
+shared-knowledge/
+package-lock.json

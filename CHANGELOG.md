@@ -1,0 +1,17 @@
+# Changelog
+
+All notable changes to **Open Gravity** are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (`0.x` while interfaces evolve).
+
+## [0.1.0] - 2026-12-23
+
+### Added
+- Initial public open-source release of **Open Gravity** (Electron + React + Express workbench).
+- OpenRouter BYOK integration with live model & pricing import, Auto Model Routing, Turn Cost Budget Guard, and USD/EUR/NOK display.
+- Parallel multi-model subagents (`spawn_subagents`), surgical `edit_file` diffs, `grep_search`, and Open MCP Plugin Registry.
+- Optional **REA MCP** integration (auto-detected targets, category-filtered tool schemas, untruncated evidence & PNG screenshot capture).
+- Optional **Treg** integration for pay-per-call external APIs and media tools.
+- Side-by-side resizable Preview Pane, Workspace Files Explorer, and 1-click deploys to GitHub, isolated Firebase multi-site Hosting, and Vercel.
+- Strict localhost security defaults (`127.0.0.1` binding, Host/Origin checks, `Ask` approval cards, `safeResolve` path guarding, Electron `safeStorage` API key encryption when running in desktop mode).
+- Cross-platform GitHub Actions CI (`ubuntu-latest`, `macos-latest`, `windows-latest`) with linting, unit tests, and production client build.

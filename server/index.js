@@ -3,6 +3,11 @@ const fs = require('fs');
 const path = require('path');
 const { exec } = require('child_process');
 const { ReaManager } = require('./reaManager');
+const {
+  encryptStoreSecrets,
+  decryptStoreSecrets,
+  getSecretStorageMode,
+} = require('./lib/secrets');
 const { TregManager } = require('./tregManager');
 const { McpRegistry } = require('./mcpRegistry');
 
@@ -27,12 +32,12 @@ const LOCAL_HOST_RE = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
 app.use((req, res, next) => {
   const host = req.headers.host;
   if (host && !LOCAL_HOST_RE.test(host)) {
-    return res.status(403).json({ error: 'Forbudt: ugyldig Host-header.' });
+    return res.status(403).json({ error: 'Forbidden: invalid Host header.' });
   }
   const origin = req.headers.origin;
   if (origin) {
     if (!LOCAL_ORIGIN_RE.test(origin)) {
-      return res.status(403).json({ error: 'Forbudt: ukjent origin.' });
+      return res.status(403).json({ error: 'Forbidden: unknown Origin.' });
     }
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
@@ -65,7 +70,7 @@ const DEFAULT_STORE = {
     nokRate: 10.8,
   },
   customizations: {
-    globalRules: 'Svar alltid kortfattet, tydelig og på norsk med mindre brukeren skriver på et annet språk.',
+    globalRules: 'Respond concisely and clearly in the same language the user writes in.',
   },
   projects: [
     {
@@ -92,7 +97,7 @@ function readStore() {
       writeStore(DEFAULT_STORE);
       return structuredClone(DEFAULT_STORE);
     }
-    const raw = JSON.parse(fs.readFileSync(STORE_PATH, 'utf8'));
+    const raw = decryptStoreSecrets(JSON.parse(fs.readFileSync(STORE_PATH, 'utf8')));
     const mergedSettings = { ...DEFAULT_STORE.settings, ...(raw.settings || {}) };
     if (!mergedSettings.openRouterApiKey && process.env.OPENROUTER_API_KEY) {
       mergedSettings.openRouterApiKey = process.env.OPENROUTER_API_KEY;
@@ -134,83 +139,84 @@ function readStore() {
 // (no effect on Windows, where it is ignored).
 function writeStore(data) {
   const tmpPath = `${STORE_PATH}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), { mode: 0o600 });
+  const persisted = encryptStoreSecrets(data);
+  fs.writeFileSync(tmpPath, JSON.stringify(persisted, null, 2), { mode: 0o600 });
   fs.renameSync(tmpPath, STORE_PATH);
 }
 
-// ---------- Curated OpenRouter Models (with fallback pricing $/1M tokens) ----------
+// ---------- Curated OpenRouter Models (offline fallback pricing $/1M tokens) ----------
 const CURATED_MODELS = [
   {
     id: 'deepseek/deepseek-chat-v3-0324',
     name: 'DeepSeek V3',
-    tier: 'Spare-modus',
-    badge: 'Billigst',
+    tier: 'Budget',
+    badge: 'Lowest cost',
     promptPer1M: 0.27,
     completionPer1M: 1.10,
-    desc: 'Ekstremt billig og sterk til daglig arbeid og koding',
+    desc: 'Ultra-low-cost and strong for daily engineering and coding',
   },
   {
     id: 'google/gemini-2.5-flash-preview',
     name: 'Gemini 2.5 Flash',
-    tier: 'Spare-modus',
-    badge: 'Rask',
+    tier: 'Budget',
+    badge: 'Fast',
     promptPer1M: 0.15,
     completionPer1M: 0.60,
-    desc: 'Lynrask til hverdagsoppgaver, e-post og oppsummeringer',
+    desc: 'Very fast for everyday tasks, drafts, and summaries',
   },
   {
     id: 'openai/gpt-4o-mini',
     name: 'GPT-4o mini',
-    tier: 'Spare-modus',
-    badge: 'Lav pris',
+    tier: 'Budget',
+    badge: 'Low cost',
     promptPer1M: 0.15,
     completionPer1M: 0.60,
-    desc: 'Rimelig OpenAI-modell for enkle oppgaver',
+    desc: 'Affordable OpenAI model for lightweight tasks',
   },
   {
     id: 'anthropic/claude-3.7-sonnet',
     name: 'Claude 3.7 Sonnet',
-    tier: 'Anbefalt',
-    badge: 'Best til kode',
+    tier: 'Recommended',
+    badge: 'Best for code',
     promptPer1M: 3.0,
     completionPer1M: 15.0,
-    desc: 'Toppmodell for koding, agent-oppgaver og tekst',
+    desc: 'Top-tier model for coding, agentic tasks, and writing',
   },
   {
     id: 'openai/gpt-4o',
     name: 'GPT-4o',
-    tier: 'Anbefalt',
-    badge: 'Allrounder',
+    tier: 'Recommended',
+    badge: 'All-rounder',
     promptPer1M: 2.5,
     completionPer1M: 10.0,
-    desc: 'Solid allrounder fra OpenAI',
+    desc: 'Reliable all-rounder from OpenAI',
   },
   {
     id: 'google/gemini-2.5-pro-preview',
     name: 'Gemini 2.5 Pro',
-    tier: 'Anbefalt',
-    badge: 'Kraftig',
+    tier: 'Recommended',
+    badge: 'Powerful',
     promptPer1M: 1.25,
     completionPer1M: 10.0,
-    desc: 'Kraftig resonnering og stort kontekstvindu',
+    desc: 'Strong reasoning with a large context window',
   },
   {
     id: 'deepseek/deepseek-r1',
     name: 'DeepSeek R1',
-    tier: 'Dyp tenkning',
-    badge: 'Resonnering',
+    tier: 'Deep Reasoning',
+    badge: 'Reasoning',
     promptPer1M: 0.55,
     completionPer1M: 2.19,
-    desc: 'Dyp steg-for-steg tenkning til en brøkdel av prisen',
+    desc: 'Deep step-by-step reasoning at a fraction of flagship cost',
   },
   {
     id: 'anthropic/claude-opus-4',
     name: 'Claude Opus 4',
-    tier: 'Dyp tenkning',
-    badge: 'Tung',
+    tier: 'Deep Reasoning',
+    badge: 'Heavy',
     promptPer1M: 15.0,
     completionPer1M: 75.0,
-    desc: 'Maksimal kraft til de vanskeligste problemene',
+    desc: 'Maximum capability for the hardest architecture and debugging problems',
   },
 ];
 
@@ -222,6 +228,7 @@ app.get('/api/state', (req, res) => {
     settings: {
       ...store.settings,
       hasApiKey: Boolean(store.settings.openRouterApiKey),
+      secretStorageMode: getSecretStorageMode(),
       openRouterApiKeyMasked: store.settings.openRouterApiKey
         ? `${store.settings.openRouterApiKey.slice(0, 8)}...${store.settings.openRouterApiKey.slice(-4)}`
         : '',
@@ -306,11 +313,11 @@ function normalizeOpenRouterModel(m) {
       tier = 'Gratis';
       badge = 'Free';
     } else if (promptPer1M <= 0.6) {
-      tier = 'Spare-modus';
+      tier = 'Budget';
     } else if (promptPer1M <= 4.0) {
-      tier = 'Anbefalt';
+      tier = 'Recommended';
     } else {
-      tier = 'Dyp tenkning';
+      tier = 'Deep Reasoning';
     }
   }
 
@@ -382,7 +389,7 @@ app.post('/api/models/import', async (req, res) => {
       models: imported,
     });
   } catch (err) {
-    res.status(502).json({ ok: false, error: `Nettverksfeil ved import: ${err.message}` });
+    res.status(502).json({ ok: false, error: `Network error during import: ${err.message}` });
   }
 });
 
@@ -391,7 +398,7 @@ app.post('/api/models/test', async (req, res) => {
   const modelId = req.body?.modelId || store.settings.defaultModel;
   const apiKey = store.settings.openRouterApiKey;
   if (!apiKey) {
-    return res.status(400).json({ ok: false, error: 'Ingen OpenRouter API-nøkkel lagret.' });
+    return res.status(400).json({ ok: false, error: 'No OpenRouter API key saved.' });
   }
   const started = Date.now();
   try {
@@ -495,52 +502,52 @@ app.post('/api/models/recommend', async (req, res) => {
     const f1 = freeModels.find((m) => m.id.includes('deepseek') || m.id.includes('gemini')) || freeModels[0] || pick(['deepseek-chat']);
     const f2 = freeModels.find((m) => m.id !== f1.id && (m.id.includes('llama') || m.id.includes('qwen'))) || freeModels[1] || pick(['gpt-4o-mini']);
     const cheap = pick(['deepseek/deepseek-chat-v3', 'google/gemini-2.5-flash', 'openai/gpt-4o-mini']);
-    summary = 'For maksimalt lave kostnader anbefales gratis-endepunkter på OpenRouter eller lynraske lavprismodeller.';
+    summary = 'For maximum savings, use free OpenRouter endpoints or ultra-low-cost fast models.';
     recs = [
-      { role: 'Gratis #1', ...f1, reason: 'Koster $0 på OpenRouter — perfekt til testing, utkast og enkle spørsmål.' },
-      { role: 'Gratis #2', ...f2, reason: 'Godt gratis alternativ når førstevalg har kø/rate-limit.' },
-      { role: 'Billigst med høy stabilitet', ...cheap, reason: 'Svært lav pris per million tokens uten gratis-begrensninger.' },
+      { role: 'Free #1', ...f1, reason: '$0 on OpenRouter — great for testing, drafts, and simple questions.' },
+      { role: 'Free #2', ...f2, reason: 'Solid free backup when the primary free model is rate-limited.' },
+      { role: 'Lowest cost with high reliability', ...cheap, reason: 'Very low cost per million tokens without free-tier rate limits.' },
     ];
   } else if (q.includes('kode') || q.includes('code') || q.includes('app') || q.includes('debug') || q.includes('react') || q.includes('python') || q.includes('utvikling')) {
     const budget = pick(['deepseek/deepseek-chat-v3', 'qwen/qwen-2.5-coder', 'google/gemini-2.5-flash']);
     const balanced = pick(['anthropic/claude-sonnet-4', 'anthropic/claude-3.7-sonnet', 'openai/gpt-4o']);
     const heavy = pick(['deepseek/deepseek-r1', 'anthropic/claude-opus-4', 'openai/o3']);
-    summary = 'Til koding og app-utvikling lønner det seg å bruke DeepSeek V3 til vanlig kode skriving og bytte til Claude Sonnet ved kompleks arkitektur.';
+    summary = 'For coding and app development, use DeepSeek V3 for everyday implementation and switch to Claude Sonnet for complex architecture.';
     recs = [
-      { role: 'Best budsjett', ...budget, reason: 'Sterk på kode og verktøykall til en brøkdel av prisen av flaggskipene.' },
-      { role: 'Best balanse (Anbefalt)', ...balanced, reason: 'Markedsledende på ren kode, refaktorering og færrest feil.' },
-      { role: 'Dyp feilsøking', ...heavy, reason: 'Tenker steg-for-steg gjennom vanskelige bugs og arkitekturvalg.' },
+      { role: 'Best budget', ...budget, reason: 'Strong coding and tool-calling at a fraction of flagship pricing.' },
+      { role: 'Best balance (Recommended)', ...balanced, reason: 'Leading quality for clean code, refactoring, and fewer mistakes.' },
+      { role: 'Deep debugging', ...heavy, reason: 'Steps through hard bugs and architecture trade-offs methodically.' },
     ];
-  } else if (q.includes('dokument') || q.includes('pdf') || q.includes('oppsummer') || q.includes('lang') || q.includes('analyse')) {
+  } else if (q.includes('dokument') || q.includes('pdf') || q.includes('oppsummer') || q.includes('lang') || q.includes('analyse') || q.includes('document') || q.includes('summary')) {
     const budget = pick(['google/gemini-2.5-flash', 'google/gemini-2.0-flash', 'deepseek/deepseek-chat-v3']);
     const balanced = pick(['google/gemini-2.5-pro', 'anthropic/claude-3.7-sonnet', 'openai/gpt-4o']);
     const heavy = pick(['deepseek/deepseek-r1', 'anthropic/claude-opus-4']);
-    summary = 'Til store dokumenter og oppsummering er Gemini-modellene overlegne takket være enormt kontekstvindu og lav pris.';
+    summary = 'For large documents and summarization, Gemini models excel thanks to huge context windows and low cost.';
     recs = [
-      { role: 'Best budsjett', ...budget, reason: 'Enormt kontekstvindu (opptil 1M tokens) til svært lav pris.' },
-      { role: 'Best balanse', ...balanced, reason: 'Skarp på dyp dokumentanalyse, tabeller og nøyaktige sammendrag.' },
-      { role: 'Maksimal analyse', ...heavy, reason: 'Når du trenger grundig resonnering og kryssjekking på tvers av data.' },
+      { role: 'Best budget', ...budget, reason: 'Massive context window (up to 1M tokens) at very low cost.' },
+      { role: 'Best balance', ...balanced, reason: 'Sharp document analysis, tables, and accurate summaries.' },
+      { role: 'Deep analysis', ...heavy, reason: 'Best when cross-checking complex data requires deep reasoning.' },
     ];
-  } else if (q.includes('skriv') || q.includes('markedsfør') || q.includes('salg') || q.includes('epost') || q.includes('e-post') || q.includes('tekst')) {
+  } else if (q.includes('skriv') || q.includes('markedsfør') || q.includes('salg') || q.includes('epost') || q.includes('e-post') || q.includes('tekst') || q.includes('write') || q.includes('copy') || q.includes('email')) {
     const budget = pick(['google/gemini-2.5-flash', 'openai/gpt-4o-mini', 'deepseek/deepseek-chat-v3']);
     const balanced = pick(['anthropic/claude-sonnet-4', 'anthropic/claude-3.7-sonnet', 'openai/gpt-4o']);
     const heavy = pick(['anthropic/claude-opus-4', 'openai/gpt-4o']);
-    summary = 'Til naturlig norsk språk, e-poster og markedsføring leverer Claude det mest menneskelige språket, mens Flash/mini er supert til raske utkast.';
+    summary = 'For natural prose, emails, and marketing copy, Claude delivers the most human tone while Flash/mini handle quick drafts cheaply.';
     recs = [
-      { role: 'Raskt & billig', ...budget, reason: 'Perfekt til daglige e-poster, oversettelser og korte utkast.' },
-      { role: 'Best språk (Anbefalt)', ...balanced, reason: 'Naturlig, overbevisende tone uten «robot-preg».' },
-      { role: 'Premium copywriting', ...heavy, reason: 'Når teksten er ekstra viktig (salgssider, strategi, pitch).' },
+      { role: 'Fast & cheap', ...budget, reason: 'Great for daily emails, translations, and quick drafts.' },
+      { role: 'Best writing (Recommended)', ...balanced, reason: 'Natural, persuasive tone without sounding robotic.' },
+      { role: 'Premium copywriting', ...heavy, reason: 'Use for high-stakes landing pages, strategy, or pitches.' },
     ];
   } else {
     // General daily tasks / custom project
     const budget = pick(['deepseek/deepseek-chat-v3', 'google/gemini-2.5-flash', 'openai/gpt-4o-mini']);
     const balanced = pick(['anthropic/claude-3.7-sonnet', 'openai/gpt-4o', 'google/gemini-2.5-pro']);
     const heavy = pick(['deepseek/deepseek-r1', 'anthropic/claude-opus-4']);
-    summary = 'For blandede daglige oppgaver gir denne kombinasjonen lavest kostnad i hverdagen med topp kvalitet når du trenger det.';
+    summary = 'For mixed daily work, this combination keeps routine costs minimal while keeping flagship quality one click away.';
     recs = [
-      { role: 'Hverdagsmodell (Spare)', ...budget, reason: 'Svært lav pris per melding — ideell som standardmodell i hverdagen.' },
-      { role: 'Allrounder (Anbefalt)', ...balanced, reason: 'Høy presisjon på både tekst, planlegging og koding.' },
-      { role: 'Tung resonnering', ...heavy, reason: 'Bruk denne når oppgaven krever dyp tenkning eller komplekse valg.' },
+      { role: 'Everyday model (Budget)', ...budget, reason: 'Very low cost per message — ideal as your default model.' },
+      { role: 'All-rounder (Recommended)', ...balanced, reason: 'High accuracy across writing, planning, and coding.' },
+      { role: 'Deep reasoning', ...heavy, reason: 'Use when a task requires step-by-step reasoning or tough decisions.' },
     ];
   }
 
@@ -564,11 +571,11 @@ app.post('/api/models/recommend', async (req, res) => {
             {
               role: 'system',
               content:
-                'Du er en konsis AI-modellrådgiver på norsk. Gi et konkret, praktisk råd på maks 2–3 korte setninger om hvordan brukeren bør kombinere de foreslåtte modellene for oppgaven sin for å få best kvalitet til lavest mulig pris.',
+                'You are a concise AI model advisor. Give practical advice in 2-3 short sentences on how to combine the suggested models for the user task to get the best quality at the lowest cost.',
             },
             {
               role: 'user',
-              content: `Oppgave/prosjekt: "${taskText}". Foreslåtte modeller: ${recs
+              content: `Task/project: "${taskText}". Suggested models: ${recs
                 .map((x) => `${x.role}: ${x.id} ($${x.promptPer1M}/$${x.completionPer1M})`)
                 .join(', ')}.`,
             },
@@ -650,7 +657,7 @@ app.post('/api/openhands/conversations', async (req, res) => {
 
     const data = await r.json().catch(() => ({}));
     if (!r.ok) {
-      return res.status(r.status).json({ error: data.detail || data.message || 'OpenHands feilet ved oppstart av samtale' });
+      return res.status(r.status).json({ error: data.detail || data.message || 'OpenHands failed to start conversation' });
     }
 
     // Persist a local conversation that remembers the OpenHands session id.
@@ -942,7 +949,7 @@ function safeResolve(workspaceRoot, relativePath = '') {
   const resolved = path.resolve(root, relativePath);
   const rel = path.relative(root, resolved);
   if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
-    throw new Error('Tilgang nektet: filen ligger utenfor aktivt arbeidsområde.');
+    throw new Error('Access denied: file is outside the active workspace.');
   }
   return resolved;
 }
@@ -1100,7 +1107,7 @@ async function executeLocalTool(name, args, workspaceRoot) {
   }
   if (name === 'list_files') {
     const dir = safeResolve(workspaceRoot, args.subpath || '');
-    if (!fs.existsSync(dir)) return `Mappen finnes ikke: ${args.subpath || '.'}`;
+    if (!fs.existsSync(dir)) return `Directory not found: ${args.subpath || '.'}`;
     const entries = fs.readdirSync(dir, { withFileTypes: true }).slice(0, 100);
     return entries.map((e) => `${e.isDirectory() ? '[DIR] ' : '[FILE] '}${e.name}`).join('\n') || '(Tom mappe)';
   }
@@ -1127,12 +1134,12 @@ async function executeLocalTool(name, args, workspaceRoot) {
         },
         (err, stdout, stderr) => {
           const out = `${stdout || ''}${stderr ? `\nSTDERR:\n${stderr}` : ''}`.trim();
-          resolve(err ? `Feil (exit ${err.code}):\n${out || err.message}` : out || '(Fullført uten utskrift)');
+          resolve(err ? `Error (exit ${err.code}):\n${out || err.message}` : out || '(Completed with no output)');
         }
       );
     });
   }
-  return `Ukjent verktøy: ${name}`;
+  return `Unknown tool: ${name}`;
 }
 
 function estimateCostUsd(modelId, promptTokens, completionTokens) {
@@ -1172,7 +1179,7 @@ function requestApproval(sendEvent, toolName, args, onRegister) {
 app.post('/api/approvals/:id', (req, res) => {
   const entry = pendingApprovals.get(req.params.id);
   if (!entry) {
-    return res.status(404).json({ error: 'Ukjent eller utløpt godkjenning.' });
+    return res.status(404).json({ error: 'Unknown or expired approval request.' });
   }
   entry.resolve(req.body?.approved === true);
   res.json({ ok: true });
@@ -1660,10 +1667,10 @@ function autoDetectReaTarget(text = '') {
             if (store.settings.approvalMode === 'ask') {
               const approved = await requestApproval(sendEvent, fnName, parsedArgs, (id) => myApprovals.add(id));
               result = approved
-                ? await reaManager.callTool(fnName, parsedArgs, workspaceRoot).catch((e) => `REA-feil: ${e.message}`)
+                ? await reaManager.callTool(fnName, parsedArgs, workspaceRoot).catch((e) => `REA error: ${e.message}`)
                 : 'REA-verktøykall ble ikke godkjent av brukeren.';
             } else {
-              result = await reaManager.callTool(fnName, parsedArgs, workspaceRoot).catch((e) => `REA-feil: ${e.message}`);
+              result = await reaManager.callTool(fnName, parsedArgs, workspaceRoot).catch((e) => `REA error: ${e.message}`);
             }
           } else if (fnName === 'spawn_subagents') {
             result = await runParallelSubagents(parsedArgs.tasks, store);
@@ -1853,7 +1860,7 @@ app.post('/api/test-key', async (req, res) => {
     if (!r.ok) {
       return res.status(r.status).json({
         ok: false,
-        error: data.error?.message || `Ugyldig nøkkel (HTTP ${r.status})`,
+        error: data.error?.message || `Invalid key (HTTP ${r.status})`,
       });
     }
     const info = data.data || {};
@@ -1865,7 +1872,7 @@ app.post('/api/test-key', async (req, res) => {
       isFreeTier: Boolean(info.is_free_tier),
     });
   } catch (err) {
-    res.status(502).json({ ok: false, error: `Nettverksfeil mot OpenRouter: ${err.message}` });
+    res.status(502).json({ ok: false, error: `Network error reaching OpenRouter: ${err.message}` });
   }
 });
 
@@ -2037,7 +2044,7 @@ app.post('/api/antigravity/conversations/:id/import', (req, res) => {
   const agyId = req.params.id;
   const convDir = path.join(AGY_BRAIN, agyId);
   if (!fs.existsSync(convDir)) {
-    return res.status(404).json({ error: 'Fant ikke Antigravity-samtalen lokalt.' });
+    return res.status(404).json({ error: 'Antigravity conversation not found locally.' });
   }
   const messages = parseFullTranscript(convDir);
   const preview = parseTranscriptPreview(convDir);

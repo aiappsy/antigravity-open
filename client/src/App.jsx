@@ -299,12 +299,12 @@ export default function App() {
       });
       const data = await r.json();
       if (!r.ok || !data.ok) {
-        setErrorBanner(data.error || 'Import av modeller feilet');
+        setErrorBanner(data.error || 'Model import failed');
       } else {
         setModels(data.models || []);
         setImportedCount(data.importedCount || 0);
         setModelsUpdatedAt(data.modelsUpdatedAt || Date.now());
-        setSaveNotice(`Importerte og lagret ${data.importedCount} modeller fra OpenRouter!`);
+        setSaveNotice(`Imported and saved ${data.importedCount} models from OpenRouter!`);
       }
     } catch (err) {
       setErrorBanner(err.message);
@@ -401,7 +401,7 @@ export default function App() {
     if (r.ok && r.project) {
       await loadState();
       setActiveProjectId(r.project.id);
-      setSyncNotice(`Koblet til prosjektet "${proj.name}" — begge appene deler nå mappen!`);
+      setSyncNotice(`Connected to project "${proj.name}" — both apps now share this folder!`);
     }
   };
 
@@ -409,9 +409,9 @@ export default function App() {
     const r = await fetch('/api/antigravity/sync-rules', { method: 'POST' }).then((res) => res.json());
     if (r.ok) {
       await loadState();
-      setSyncNotice(`Synkroniserte globale regler fra Antigravity (${r.length} tegn)!`);
+      setSyncNotice(`Synced global rules from Antigravity (${r.length} chars)!`);
     } else {
-      setSyncNotice(r.error || 'Fant ingen globale regler i ~/.gemini/GEMINI.md');
+      setSyncNotice(r.error || 'No global rules found in ~/.gemini/GEMINI.md');
     }
   };
 
@@ -604,8 +604,8 @@ export default function App() {
     await checkOpenHands();
     setSaveNotice(
       r.openHandsSynced
-        ? 'Lagret og synkronisert med OpenHands!'
-        : 'Lagret lokalt! (OpenHands synkroniseres automatisk når Docker kjører.)'
+        ? 'Saved and synced with OpenHands!'
+        : 'Saved locally! (OpenHands syncs automatically when Docker is running.)'
     );
   };
 
@@ -728,9 +728,9 @@ export default function App() {
               body: JSON.stringify({ content: turn.text, tools: turn.tools, model: ohModel }),
             });
             committed = cr.ok;
-            if (!cr.ok) setErrorBanner('Kunne ikke lagre OpenHands-svaret lokalt.');
+            if (!cr.ok) setErrorBanner('Could not save OpenHands response locally.');
           } catch {
-            setErrorBanner('Kunne ikke lagre OpenHands-svaret lokalt.');
+            setErrorBanner('Could not save OpenHands response locally.');
           }
         }
         // Refresh only the conversation list (loadState() would also reset engine/model pickers).
@@ -863,7 +863,7 @@ export default function App() {
               <button
                 onClick={() => setSidebarOpen(false)}
                 className="p-1.5 rounded-lg text-neutral-500 hover:bg-neutral-200/60 transition"
-                title="Skjul sidepanel"
+                title="Hide sidebar"
               >
                 <PanelLeft className="w-4 h-4" />
               </button>
@@ -1550,27 +1550,27 @@ export default function App() {
                       <div className="flex items-center justify-between">
                         <span className="text-[11px] font-medium text-neutral-500">
                           {importedCount > 0
-                            ? `${importedCount} lagrede OpenRouter-modeller`
-                            : 'OpenRouter-modeller (pris / 1M tokens)'}
+                            ? `${importedCount} saved OpenRouter models`
+                            : 'OpenRouter models (price / 1M tokens)'}
                         </span>
                         <button
                           type="button"
                           onClick={handleImportModels}
                           disabled={importingModels}
                           className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-[11px] font-medium text-neutral-700 disabled:opacity-50"
-                          title="Importer og lagre alle modeller fra OpenRouter"
+                          title="Import and save all models from OpenRouter"
                         >
                           <RefreshCw
                             className={`w-3 h-3 ${importingModels ? 'animate-spin' : ''}`}
                           />
-                          {importingModels ? 'Importerer...' : 'Sync modeller'}
+                          {importingModels ? 'Importing...' : 'Sync models'}
                         </button>
                       </div>
                       <input
                         type="text"
                         value={modelSearch}
                         onChange={(e) => setModelSearch(e.target.value)}
-                        placeholder="Søk i modeller (f.eks. claude, deepseek, gemini, gpt)..."
+                        placeholder="Search models (e.g. claude, deepseek, gemini, gpt)..."
                         className="w-full px-2.5 py-1.5 rounded-lg border border-neutral-200 text-xs focus:outline-none focus:border-neutral-400"
                       />
                     </div>
@@ -1634,7 +1634,7 @@ export default function App() {
                                   onClick={(e) => handleTestModel(m.id, e)}
                                   disabled={testingModelId === m.id}
                                   className="px-2 py-1 rounded-lg border border-neutral-200 bg-white hover:bg-neutral-100 text-[10px] font-medium text-neutral-700"
-                                  title="Test modellen live mot OpenRouter"
+                                  title="Test model live against OpenRouter"
                                 >
                                   {testingModelId === m.id ? '...' : 'Test'}
                                 </button>
@@ -1644,7 +1644,7 @@ export default function App() {
                                     onClick={(e) => handleDeployModel(m.id, e)}
                                     disabled={deployingModelId === m.id}
                                     className="px-2 py-1 rounded-lg bg-neutral-900 hover:bg-neutral-700 text-[10px] font-medium text-white"
-                                    title="Sett som aktiv standardmodell (deploy)"
+                                    title="Set as active default model (deploy)"
                                   >
                                     {deployingModelId === m.id ? '...' : 'Deploy'}
                                   </button>
@@ -1884,25 +1884,25 @@ export default function App() {
                     <div className="space-y-3">
                       <div className="p-3.5 rounded-xl bg-neutral-50 border border-neutral-200 space-y-2">
                         <div className="font-semibold text-neutral-900">
-                          1. Globale regler (Antigravity → Open Gravity)
+                          1. Global rules (Antigravity → Open Gravity)
                         </div>
                         <p className="text-neutral-600">
-                          Synkroniserer dine globale regler fra Antigravity (<code>~/.gemini/GEMINI.md</code>) rett inn i Customizations her, slik at OpenRouter-modellene følger nøyaktig samme retningslinjer.
+                          Syncs your global rules from Antigravity (<code>~/.gemini/GEMINI.md</code>) straight into Customizations here so OpenRouter models follow the same guidelines.
                         </p>
                         <button
                           onClick={handleSyncAgyRules}
                           className="px-3.5 py-2 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-white font-medium"
                         >
-                          Synk globale regler nå
+                          Sync global rules now
                         </button>
                       </div>
 
                       <div className="p-3.5 rounded-xl bg-neutral-50 border border-neutral-200 space-y-1.5">
                         <div className="font-semibold text-neutral-900">
-                          2. Toveis kunnskapsdeling (Open Gravity → Antigravity)
+                          2. Two-way knowledge sharing (Open Gravity → Antigravity)
                         </div>
                         <p className="text-neutral-600">
-                          Alle samtaler du har i Open Gravity eksporteres automatisk som rene Markdown-filer her, slik at Antigravity kan lese dem når som helst:
+                          All conversations in Open Gravity are automatically exported as clean Markdown files here so Antigravity can read them anytime:
                         </p>
                         <div className="font-mono text-[11px] bg-white border border-neutral-200 rounded-lg px-2.5 py-1.5 text-neutral-700 break-all">
                           {syncData?.sharedKnowledgeDir}
@@ -1997,14 +1997,14 @@ export default function App() {
 
               {/* Quick task presets */}
               <div>
-                <div className="font-medium text-neutral-700 mb-2">Velg oppgavetype:</div>
+                <div className="font-medium text-neutral-700 mb-2">Choose task type:</div>
                 <div className="flex flex-wrap gap-1.5">
                   {[
-                    { id: 'daglig', label: 'Daglige oppgaver' },
-                    { id: 'kode', label: 'Koding & App-utvikling' },
-                    { id: 'skriv', label: 'Skriving, E-post & Salg' },
-                    { id: 'dokument', label: 'Store dokumenter & Analyse' },
-                    { id: 'gratis', label: 'Gratis / Maks sparing' },
+                    { id: 'daglig', label: 'Daily tasks' },
+                    { id: 'kode', label: 'Coding & App Development' },
+                    { id: 'skriv', label: 'Writing, Email & Copy' },
+                    { id: 'dokument', label: 'Large Docs & Analysis' },
+                    { id: 'gratis', label: 'Free / Max Savings' },
                   ].map((p) => (
                     <button
                       key={p.id}
@@ -2025,7 +2025,7 @@ export default function App() {
               {/* Custom project description */}
               <div>
                 <label className="block font-medium text-neutral-700 mb-1">
-                  Eller beskriv ditt konkrete prosjekt / arbeidsoppgave:
+                  Or describe your specific project / task:
                 </label>
                 <div className="flex gap-2">
                   <input
@@ -2035,7 +2035,7 @@ export default function App() {
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') handleGetAdvice(advisorPreset, advisorTask);
                     }}
-                    placeholder="f.eks. Bygge en web-app med kundedatabase og skrive norsk salgstekst..."
+                    placeholder="e.g. Build a web app with a customer database and landing page copy..."
                     className="flex-1 px-3 py-2 rounded-xl border border-neutral-200 focus:outline-none focus:border-neutral-400"
                   />
                   <button
@@ -2045,7 +2045,7 @@ export default function App() {
                     className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-medium shrink-0 flex items-center gap-1.5"
                   >
                     {advisorLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
-                    Få råd
+                    Get advice
                   </button>
                 </div>
               </div>
@@ -2054,7 +2054,7 @@ export default function App() {
               {advisorLoading && (
                 <div className="py-8 flex items-center justify-center gap-2 text-neutral-400">
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  Analyserer dine {importedCount || models.length} lagrede OpenRouter-modeller...
+                  Analyzing your {importedCount || models.length} saved OpenRouter models...
                 </div>
               )}
 
@@ -2159,7 +2159,7 @@ export default function App() {
             </div>
             <div className="p-5 space-y-3 text-xs">
               <p className="text-neutral-500">
-                Instruksjoner som sendes til alle modeller du bruker i denne appen:
+                Instructions sent to every model you use in this app:
               </p>
               <textarea
                 rows={6}

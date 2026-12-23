@@ -1,4 +1,4 @@
-const { app, BrowserWindow, shell } = require('electron');
+const { app, BrowserWindow, shell, safeStorage } = require('electron');
 const path = require('path');
 const net = require('net');
 
@@ -17,6 +17,14 @@ function findFreePort(startPort = 3457) {
 }
 
 async function createWindow() {
+  const { configureSecretBackend } = require(path.join(__dirname, '..', 'server', 'lib', 'secrets.js'));
+  if (safeStorage && typeof safeStorage.isEncryptionAvailable === 'function') {
+    configureSecretBackend({
+      isAvailable: () => safeStorage.isEncryptionAvailable(),
+      encrypt: (text) => safeStorage.encryptString(text),
+      decrypt: (buf) => safeStorage.decryptString(buf),
+    });
+  }
   const { startServer } = require(path.join(__dirname, '..', 'server', 'index.js'));
   const port = await findFreePort(3457);
   serverInstance = await startServer(port);
