@@ -13,6 +13,18 @@ const {
   listCheckpoints,
   restoreCheckpoint,
 } = require('./lib/checkpoints');
+const { getSessionToken, requireLocalAuth } = require('./lib/localAuth');
+const {
+  validateBody,
+  chatSchema,
+  settingsSchema,
+  approvalSchema,
+  checkpointRestoreSchema,
+  deployGithubSchema,
+  deployFirebaseSchema,
+  deployVercelSchema,
+  mcpServerSchema,
+} = require('./lib/schemas');
 const { TregManager } = require('./tregManager');
 const { McpRegistry } = require('./mcpRegistry');
 
@@ -47,12 +59,20 @@ app.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Local-Auth');
   }
   if (req.method === 'OPTIONS') return res.sendStatus(204);
   next();
 });
 app.use(express.json({ limit: '10mb' }));
+
+// R18: Issue per-session local auth token (protected by Host/Origin checks above)
+// and require X-Local-Auth on all mutating /api/* routes.
+app.get('/api/session', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ token: getSessionToken() });
+});
+app.use('/api', requireLocalAuth);
 
 // ---------- Local JSON Store ----------
 const DATA_DIR = path.join(__dirname, '..', 'data');
@@ -241,7 +261,7 @@ app.get('/api/state', (req, res) => {
   });
 });
 
-app.post('/api/settings', async (req, res) => {
+app.post('/api/settings', validateBody(settingsSchema), async (req, res) => {
   const store = readStore();
   const incoming = req.body || {};
   // Preserve existing key if not provided
@@ -1164,7 +1184,7 @@ function estimateCostUsd(modelId, promptTokens, completionTokens) {
 const APPROVAL_TIMEOUT_MS = 120_000;
 const pendingApprovals = new Map(); // id -> { resolve, timer }
 
-function requestApproval(sendEvent, toolName, args, onRegister) {
+function requestApproval(sendEvent, toolName, args, onRegister, timeoutMs = APPROVAL_TIMEOUT_MS) {
   return new Promise((resolve) => {
     const id = `appr_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
     const settle = (approved) => {
@@ -1174,14 +1194,14 @@ function requestApproval(sendEvent, toolName, args, onRegister) {
       pendingApprovals.delete(id);
       resolve(approved);
     };
-    const timer = setTimeout(() => settle(false), APPROVAL_TIMEOUT_MS);
+    const timer = setTimeout(() => settle(false), timeoutMs);
     pendingApprovals.set(id, { resolve: settle, timer });
     if (onRegister) onRegister(id);
     sendEvent('approval_request', { id, name: toolName, args });
   });
 }
 
-app.post('/api/approvals/:id', (req, res) => {
+app.post('/api/approvals/:id', validateBody(approvalSchema), (req, res) => {
   const entry = pendingApprovals.get(req.params.id);
   if (!entry) {
     return res.status(404).json({ error: 'Unknown or expired approval request.' });
@@ -1448,7 +1468,7 @@ function suggestNextSteps(message = '', finalReply = '', toolSteps = [], savedPr
   };
 }
 
-app.post('/api/chat', async (req, res) => {
+app.post('/api/chat', validateBody(chatSchema), async (req, res) => {
   const store = readStore();
   const { conversationId, projectId, message, model, autoModel } = req.body || {};
 
@@ -2097,7 +2117,7 @@ app.get('/api/mcp/servers', (req, res) => {
   });
 });
 
-app.post('/api/mcp/servers', async (req, res) => {
+app.post('/api/mcp/servers', validateBody(mcpServerSchema), async (req, res) => {
   const store = readStore();
   const { id, name, command, args, env, connectNow } = req.body || {};
   if (!id || !command) return res.status(400).json({ ok: false, error: 'id and command are required.' });
@@ -2465,7 +2485,7 @@ app.get('/api/deploy/status', async (req, res) => {
   });
 });
 
-app.post('/api/deploy/vercel', async (req, res) => {
+app.post('/api/deploy/vercel', validateBody(deployVercelSchema), async (req, res) => {
   const store = readStore();
   const folder = String(req.body?.folder || '').trim();
   const project = store.projects.find((p) => p.id === req.body?.projectId) || store.projects[0];
@@ -2491,7 +2511,7 @@ app.post('/api/deploy/vercel', async (req, res) => {
   });
 });
 
-app.post('/api/deploy/github', async (req, res) => {
+app.post('/api/deploy/github', validateBody(deployGithubSchema), async (req, res) => {
   const store = readStore();
   const folder = String(req.body?.folder || '').trim();
   const repoName = String(req.body?.repoName || folder)
@@ -2585,7 +2605,7 @@ app.get('/api/deploy/firebase/sites', async (req, res) => {
   res.json({ ok: true, projectId: firebaseProjectId, sites });
 });
 
-app.post('/api/deploy/firebase', async (req, res) => {
+app.post('/api/deploy/firebase', validateBody(deployFirebaseSchema), async (req, res) => {
   const store = readStore();
   const folder = String(req.body?.folder || '').trim();
   const firebaseProjectId = String(req.body?.firebaseProjectId || '').trim();
@@ -2749,7 +2769,7 @@ app.get('/api/workspace/checkpoints', async (req, res) => {
   res.json(result);
 });
 
-app.post('/api/workspace/checkpoints/restore', async (req, res) => {
+app.post('/api/workspace/checkpoints/restore', validateBody(checkpointRestoreSchema), async (req, res) => {
   const store = readStore();
   const { projectId, sha } = req.body || {};
   const project = store.projects.find((p) => p.id === projectId) || store.projects[0];
@@ -2825,4 +2845,13 @@ if (require.main === module) {
   startServer(PORT);
 }
 
-module.exports = { app, startServer, safeResolve, selectStrategyForTask, selectModelForTask, buildCompactDiff };
+module.exports = {
+  app,
+  startServer,
+  safeResolve,
+  selectStrategyForTask,
+  selectModelForTask,
+  buildCompactDiff,
+  requestApproval,
+  getSessionToken,
+};

@@ -9,6 +9,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Security & Safety
 - Hardened `PreviewPane` iframe sandbox by removing `allow-same-origin` and adding a strict `Content-Security-Policy` header on `/preview/*` so previewed apps cannot access `/api/*`.
 - Added automatic workspace git checkpoints (`server/lib/checkpoints.js`) before every `/api/chat` turn, with `GET /api/workspace/checkpoints`, `POST /api/workspace/checkpoints/restore`, and a one-click **Restore** bar inside `FilesModal`.
+- Added per-session `X-Local-Auth` token enforcement (`server/lib/localAuth.js`, `GET /api/session`, transparent client interceptor) on all mutating `/api/*` routes.
+- Added Zod request body validation (`server/lib/schemas.js`) on chat, settings, approvals, checkpoints, MCP, and deploy POST routes.
+- Added live HTTP behavior tests (`tests/api.test.js`) covering Origin blocking, local auth, Zod validation, and fail-closed approval gates.
 
 ## [0.1.0] - 2026-12-23
 
