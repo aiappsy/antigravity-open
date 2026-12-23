@@ -1444,6 +1444,11 @@ if (fs.existsSync(path.join(CLIENT_DIST, 'index.html'))) {
   });
 }
 
+// Return clean JSON 404 for unknown /api/* routes instead of HTML fallback
+app.all('/api/*', (req, res) => {
+  res.status(404).json({ ok: false, error: `API endpoint not found: ${req.method} ${req.path}` });
+});
+
 // R23: Global Express error middleware — never leak raw stack traces to clients
 app.use((err, req, res, _next) => {
   console.error(`[${new Date().toISOString()}] Unhandled error on ${req.method} ${req.path}:`, err.message);
