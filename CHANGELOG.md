@@ -4,7 +4,7 @@ All notable changes to **Open Gravity** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (`0.x` while interfaces evolve).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-23
 
 ### Security & Safety
 - Hardened `PreviewPane` iframe sandbox by removing `allow-same-origin` and adding a strict `Content-Security-Policy` header on `/preview/*` so previewed apps cannot access `/api/*`.
@@ -14,7 +14,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Added live HTTP behavior tests (`tests/api.test.js`) covering Origin blocking, local auth, Zod validation, and fail-closed approval gates.
 - Added live daily USD/EUR/NOK FX rate fetching (`server/lib/fxRates.js`, `GET /api/fx`) with 24h cache and offline fallback.
 - Added global Express error middleware (`server/index.js`), `docs/architecture.md`, `CONTRIBUTING.md`, `.github/dependabot.yml`, and a CI `security` (`npm audit --omit=dev --audit-level=high`) job.
-- Extracted workspace/preview (`server/routes/workspace.js`) and integration (`server/routes/integrations.js`) route modules out of `server/index.js`, and added `npm run test:coverage` to CI.
+- Extracted modular route groups out of `server/index.js` (`server/routes/workspace.js`, `server/routes/integrations.js`, `server/routes/antigravity.js`, `server/routes/deploy.js`) and enabled `npm run test:coverage` in CI.
 
 ## [0.1.0] - 2026-12-23
 

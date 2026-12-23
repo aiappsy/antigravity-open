@@ -1,6 +1,6 @@
 {
   "name": "open-gravity",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Open Gravity — Open-source Antigravity alternative with OpenRouter BYOK, Auto-Routing, REA MCP, Treg tools, and isolated deploys",
   "main": "electron/main.js",
   "private": true,
