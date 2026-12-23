@@ -1,0 +1,502 @@
+// Full Firebase deploy engine for Open Gravity.
+// Detects the framework (Next.js / Vite / CRA / Astro / static, incl. pnpm/yarn
+// monorepos), installs deps, injects the target project's Firebase web config,
+// builds, and deploys ONLY to a dedicated Hosting site so other apps in the same
+// Firebase project are never touched. Backend (rules/indexes) deploys are
+// separate and guarded because they are project-wide.
+const fs = require('fs');
+const path = require('path');
+
+const ID_RE = /^[a-z0-9-]+$/i;
+
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function parseCliJson(stdout) {
+  if (!stdout) return null;
+  try {
+    return JSON.parse(stdout);
+  } catch {
+    const start = stdout.indexOf('{');
+    const end = stdout.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      try {
+        return JSON.parse(stdout.slice(start, end + 1));
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
+function slugify(v) {
+  return String(v || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function findUp(startDir, names, stopAt) {
+  let dir = path.resolve(startDir);
+  const stop = stopAt ? path.resolve(stopAt) : path.parse(dir).root;
+  for (;;) {
+    for (const n of names) {
+      if (fs.existsSync(path.join(dir, n))) return { dir, file: n };
+    }
+    if (dir === stop || dir === path.dirname(dir)) return null;
+    dir = path.dirname(dir);
+  }
+}
+
+function detectPackageManager(dir) {
+  const hit = findUp(dir, ['pnpm-lock.yaml', 'pnpm-workspace.yaml', 'yarn.lock', 'package-lock.json']);
+  if (!hit) return { pm: 'npm', root: dir };
+  if (hit.file.startsWith('pnpm')) return { pm: 'pnpm', root: hit.dir };
+  if (hit.file === 'yarn.lock') return { pm: 'yarn', root: hit.dir };
+  return { pm: 'npm', root: hit.dir };
+}
+
+// Pick the actual web app directory inside a repo (handles monorepos).
+function findAppDir(targetDir) {
+  const candidates = ['.', 'apps/web', 'apps/client', 'apps/frontend', 'web', 'client', 'frontend', 'packages/web'];
+  for (const c of candidates) {
+    const pkg = readJson(path.join(targetDir, c, 'package.json'));
+    if (!pkg) continue;
+    const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+    if (deps.next || deps.vite || deps['react-scripts'] || deps.astro || pkg.scripts?.build) {
+      // Skip a monorepo root whose build is just turbo/nx orchestration if a real app exists deeper.
+      if (c === '.' && (pkg.workspaces || fs.existsSync(path.join(targetDir, 'pnpm-workspace.yaml')))) continue;
+      return { appRel: c, pkg, deps };
+    }
+  }
+  return null;
+}
+
+function nextConfigText(appDir) {
+  for (const f of ['next.config.ts', 'next.config.mjs', 'next.config.js', 'next.config.cjs']) {
+    const p = path.join(appDir, f);
+    if (fs.existsSync(p)) return { file: f, text: fs.readFileSync(p, 'utf8') };
+  }
+  return null;
+}
+
+function hasServerOnlyNextFeatures(appDir) {
+  const roots = ['src/app', 'app', 'src/pages/api', 'pages/api'].map((r) => path.join(appDir, r));
+  if (fs.existsSync(path.join(appDir, 'middleware.ts')) || fs.existsSync(path.join(appDir, 'src', 'middleware.ts'))) {
+    return true;
+  }
+  const stack = roots.filter((r) => fs.existsSync(r));
+  while (stack.length) {
+    const d = stack.pop();
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) {
+        if (p.includes(`${path.sep}api`) && /pages/.test(p)) return true;
+        stack.push(p);
+      } else if (/^route\.(t|j)sx?$/.test(e.name)) {
+        return true;
+      } else if (/\.(t|j)sx?$/.test(e.name)) {
+        const t = fs.readFileSync(p, 'utf8');
+        if (/^\s*['"]use server['"]/m.test(t)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Inspect a folder and return a build plan.
+ * framework: next-static | next-ssr | vite | cra | astro | generic | static
+ */
+function detectBuildPlan(targetDir) {
+  const app = findAppDir(targetDir);
+  if (!app) {
+    if (fs.existsSync(path.join(targetDir, 'index.html'))) {
+      return { framework: 'static', appRel: '.', publicDir: '.', needsBuild: false };
+    }
+    for (const d of ['public', 'dist', 'build', 'out', 'www']) {
+      if (fs.existsSync(path.join(targetDir, d, 'index.html'))) {
+        return { framework: 'static', appRel: '.', publicDir: d, needsBuild: false };
+      }
+    }
+    return { framework: 'unknown', appRel: '.', publicDir: '.', needsBuild: false };
+  }
+  const appDir = path.join(targetDir, app.appRel);
+  const { pm, root } = detectPackageManager(appDir);
+  const rel = (p) => path.relative(targetDir, path.join(appDir, p)).replace(/\\/g, '/') || '.';
+  const base = { appRel: app.appRel, appDir, pm, installRoot: root, needsBuild: true, pkgName: app.pkg.name };
+
+  if (app.deps.next) {
+    const cfg = nextConfigText(appDir);
+    const exportOutput = cfg && /output\s*:\s*['"]export['"]/.test(cfg.text);
+    const serverFeatures = hasServerOnlyNextFeatures(appDir);
+    if (exportOutput || !serverFeatures) {
+      return {
+        ...base,
+        framework: 'next-static',
+        publicDir: rel('out'),
+        nextConfig: cfg,
+        needsExportPatch: !exportOutput,
+        envPrefix: 'NEXT_PUBLIC_',
+      };
+    }
+    return { ...base, framework: 'next-ssr', publicDir: null, envPrefix: 'NEXT_PUBLIC_' };
+  }
+  if (app.deps.vite) return { ...base, framework: 'vite', publicDir: rel('dist'), envPrefix: 'VITE_' };
+  if (app.deps['react-scripts']) return { ...base, framework: 'cra', publicDir: rel('build'), envPrefix: 'REACT_APP_' };
+  if (app.deps.astro) return { ...base, framework: 'astro', publicDir: rel('dist'), envPrefix: 'PUBLIC_' };
+  const outGuess = ['dist', 'build', 'out'].find((d) => fs.existsSync(path.join(appDir, d))) || 'dist';
+  return { ...base, framework: 'generic', publicDir: rel(outGuess), envPrefix: '' };
+}
+
+// Make a Next.js config emit a static export (out/) — required for plain Hosting.
+function patchNextStaticExport(plan) {
+  const cfg = plan.nextConfig;
+  if (!cfg) {
+    fs.writeFileSync(
+      path.join(plan.appDir, 'next.config.mjs'),
+      "/** @type {import('next').NextConfig} */\nexport default { output: 'export', images: { unoptimized: true } };\n",
+      'utf8'
+    );
+    return 'Created next.config.mjs with output: "export"';
+  }
+  const m = cfg.text.match(/(const\s+\w+\s*(?::\s*\w+)?\s*=\s*\{|module\.exports\s*=\s*\{|export\s+default\s*\{)/);
+  if (!m) return null;
+  const injected = cfg.text.replace(m[0], `${m[0]}\n  output: 'export',\n  images: { unoptimized: true },`);
+  fs.writeFileSync(path.join(plan.appDir, cfg.file), injected, 'utf8');
+  return `Patched ${cfg.file} with output: "export" (static Hosting build)`;
+}
+
+function appUsesFirebaseEnv(plan) {
+  if (!plan.envPrefix) return false;
+  const needle = `${plan.envPrefix}FIREBASE_`;
+  const roots = [plan.installRoot || plan.appDir];
+  const stack = [...roots];
+  let scanned = 0;
+  while (stack.length && scanned < 4000) {
+    const d = stack.pop();
+    let entries = [];
+    try {
+      entries = fs.readdirSync(d, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      if (['node_modules', '.git', '.next', 'out', 'dist', 'build', '.turbo'].includes(e.name)) continue;
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) stack.push(p);
+      else if (/\.(t|j)sx?$|\.mjs$/.test(e.name)) {
+        scanned++;
+        try {
+          if (fs.readFileSync(p, 'utf8').includes(needle)) return true;
+        } catch {
+          /* unreadable file — skip */
+        }
+      }
+    }
+  }
+  return false;
+}
+
+async function getOrCreateWebAppConfig(runCli, firebaseProjectId, displayName, cwd) {
+  const list = await runCli(`firebase apps:list WEB --project ${firebaseProjectId} --json`, cwd, 30_000);
+  const parsed = parseCliJson(list.stdout);
+  let appId = (parsed?.result || []).find((a) => a.displayName === displayName)?.appId || parsed?.result?.[0]?.appId;
+  if (!appId) {
+    const created = await runCli(
+      `firebase apps:create WEB "${displayName}" --project ${firebaseProjectId} --json`,
+      cwd,
+      60_000
+    );
+    appId = parseCliJson(created.stdout)?.result?.appId;
+    if (!appId) throw new Error(`Could not create a Firebase Web App: ${created.output.slice(0, 400)}`);
+  }
+  const sdk = await runCli(`firebase apps:sdkconfig WEB ${appId} --project ${firebaseProjectId} --json`, cwd, 30_000);
+  const cfg = parseCliJson(sdk.stdout)?.result?.sdkConfig || parseCliJson(sdk.stdout)?.result;
+  if (!cfg?.apiKey) throw new Error(`Could not read Firebase SDK config: ${sdk.output.slice(0, 400)}`);
+  return cfg;
+}
+
+function writeFirebaseEnv(plan, cfg, firebaseProjectId) {
+  const p = plan.envPrefix;
+  const lines = [
+    '# Auto-generated by Open Gravity deploy — Firebase web config is public by design.',
+    `${p}FIREBASE_API_KEY=${cfg.apiKey}`,
+    `${p}FIREBASE_AUTH_DOMAIN=${cfg.authDomain || `${firebaseProjectId}.firebaseapp.com`}`,
+    `${p}FIREBASE_PROJECT_ID=${cfg.projectId || firebaseProjectId}`,
+    `${p}FIREBASE_STORAGE_BUCKET=${cfg.storageBucket || ''}`,
+    `${p}FIREBASE_MESSAGING_SENDER_ID=${cfg.messagingSenderId || ''}`,
+    `${p}FIREBASE_APP_ID=${cfg.appId || ''}`,
+    `${p}FIREBASE_DATABASE_URL=${cfg.databaseURL || `https://${firebaseProjectId}-default-rtdb.firebaseio.com`}`,
+    `${p}USE_FIREBASE_EMULATORS=false`,
+    '',
+  ];
+  const file = path.join(plan.appDir, '.env.production.local');
+  fs.writeFileSync(file, lines.join('\n'), 'utf8');
+  return file;
+}
+
+function installCommand(pm) {
+  if (pm === 'pnpm') return 'npx --yes pnpm@10 install --frozen-lockfile=false';
+  if (pm === 'yarn') return 'npx --yes yarn install';
+  return 'npm install --no-audit --no-fund';
+}
+
+function buildCommand(plan) {
+  if (plan.pm === 'pnpm') {
+    return plan.installRoot !== plan.appDir && plan.pkgName
+      ? `npx --yes pnpm@10 --filter "${plan.pkgName}" run build`
+      : 'npx --yes pnpm@10 run build';
+  }
+  if (plan.pm === 'yarn') return 'npx --yes yarn build';
+  return 'npm run build';
+}
+
+async function listSites(runCli, firebaseProjectId, cwd) {
+  const r = await runCli(`firebase hosting:sites:list --project ${firebaseProjectId} --json`, cwd, 30_000);
+  const parsed = parseCliJson(r.stdout);
+  const raw = parsed?.result?.sites || parsed?.result || [];
+  return Array.isArray(raw)
+    ? raw.map((s) => ({
+        siteId: ((s.name || '').split('/').pop() || s.site || s.id || '').toLowerCase(),
+        defaultUrl: s.defaultUrl || '',
+        type: s.type || 'USER_SITE',
+      }))
+    : [];
+}
+
+/**
+ * Build (when needed) and deploy to a dedicated Hosting site.
+ * Never touches Firestore/Storage/RTDB rules or other sites.
+ */
+async function deployHosting(opts) {
+  const { runCli, targetDir, firebaseProjectId, allowOverwriteExisting = false, log = () => {} } = opts;
+  const hostingSiteId = slugify(opts.hostingSiteId);
+  const steps = [];
+  const note = (s) => {
+    steps.push(s);
+    log(s);
+  };
+
+  if (!ID_RE.test(firebaseProjectId || '')) throw Object.assign(new Error('Invalid Firebase Project ID.'), { status: 400 });
+  if (!hostingSiteId) {
+    throw Object.assign(new Error('A dedicated Hosting Site ID is required (e.g. chatwave-app).'), { status: 400 });
+  }
+  if (hostingSiteId === firebaseProjectId.toLowerCase() && !allowOverwriteExisting) {
+    throw Object.assign(
+      new Error(`Refusing to overwrite the default site "${firebaseProjectId}". Pick a unique Site ID.`),
+      { status: 400 }
+    );
+  }
+
+  const sites = await listSites(runCli, firebaseProjectId, targetDir);
+  const siteExists = sites.some((s) => s.siteId === hostingSiteId);
+  if (siteExists && !allowOverwriteExisting) {
+    throw Object.assign(
+      new Error(
+        `Site "${hostingSiteId}" already exists in ${firebaseProjectId}. Choose a new unique Site ID, or allow updating it if it is this same app.`
+      ),
+      { status: 409, code: 'SITE_EXISTS' }
+    );
+  }
+
+  // 1. Detect framework + build plan
+  const plan = detectBuildPlan(targetDir);
+  const manualPublic = opts.publicDir && opts.publicDir !== '.' && opts.publicDir !== 'auto' ? opts.publicDir : null;
+  note(`Detected: ${plan.framework}${plan.pm ? ` (${plan.pm})` : ''}${plan.appRel !== '.' ? ` app at ${plan.appRel}` : ''}`);
+  if (plan.framework === 'next-ssr') {
+    throw Object.assign(
+      new Error(
+        'This Next.js app uses server features (route handlers / middleware / server actions) and cannot be a static Hosting site. Use Firebase App Hosting or Vercel (vercel_deploy) instead, or remove server-only features.'
+      ),
+      { status: 422 }
+    );
+  }
+  if (plan.framework === 'unknown' && !manualPublic) {
+    throw Object.assign(new Error('Could not find a web app (no package.json build or index.html) in this folder.'), {
+      status: 422,
+    });
+  }
+
+  if (plan.needsBuild) {
+    // 2. Inject the real Firebase config for this project when the app reads it from env
+    if (appUsesFirebaseEnv(plan)) {
+      const cfg = await getOrCreateWebAppConfig(runCli, firebaseProjectId, hostingSiteId, targetDir);
+      const envFile = writeFirebaseEnv(plan, cfg, firebaseProjectId);
+      note(`Wrote Firebase web config for ${firebaseProjectId} to ${path.relative(targetDir, envFile)}`);
+    }
+    // 3. Static export patch for Next.js
+    if (plan.framework === 'next-static' && plan.needsExportPatch) {
+      const msg = patchNextStaticExport(plan);
+      if (!msg) throw Object.assign(new Error('Could not patch next.config for static export.'), { status: 422 });
+      note(msg);
+    }
+    // 4. Install
+    if (!fs.existsSync(path.join(plan.installRoot, 'node_modules'))) {
+      note(`Installing dependencies with ${plan.pm}...`);
+      const inst = await runCli(installCommand(plan.pm), plan.installRoot, 600_000);
+      if (!inst.ok) throw new Error(`Dependency install failed:\n${inst.output.slice(-2000)}`);
+    }
+    // 5. Build
+    note(`Building: ${buildCommand(plan)}`);
+    const build = await runCli(buildCommand(plan), plan.installRoot, 900_000);
+    if (!build.ok) throw new Error(`Build failed:\n${build.output.slice(-3000)}`);
+  }
+
+  const publicDir = manualPublic || plan.publicDir;
+  if (!fs.existsSync(path.join(targetDir, publicDir, 'index.html'))) {
+    throw new Error(`Build output "${publicDir}" has no index.html — nothing to deploy.`);
+  }
+
+  // 6. Dedicated site
+  if (!siteExists) {
+    const createRes = await runCli(
+      `firebase hosting:sites:create ${hostingSiteId} --project ${firebaseProjectId} --non-interactive`,
+      targetDir,
+      60_000
+    );
+    if (!createRes.ok && !/already exists/i.test(createRes.output)) {
+      throw new Error(`Could not create isolated site "${hostingSiteId}": ${createRes.output.slice(0, 800)}`);
+    }
+    note(`Created dedicated Hosting site ${hostingSiteId}`);
+  }
+
+  // 7. Merge hosting into firebase.json (keeps firestore/storage/database/emulators)
+  const fbPath = path.join(targetDir, 'firebase.json');
+  const existing = readJson(fbPath) || {};
+  const spa = plan.framework !== 'next-static';
+  existing.hosting = {
+    site: hostingSiteId,
+    public: publicDir,
+    ignore: ['firebase.json', '**/.*', '**/node_modules/**'],
+    ...(spa ? { rewrites: [{ source: '**', destination: '/index.html' }] } : { cleanUrls: true }),
+  };
+  fs.writeFileSync(fbPath, JSON.stringify(existing, null, 2), 'utf8');
+  const rcPath = path.join(targetDir, '.firebaserc');
+  const rc = readJson(rcPath) || {};
+  rc.projects = { ...(rc.projects || {}), default: rc.projects?.default || firebaseProjectId };
+  fs.writeFileSync(rcPath, JSON.stringify(rc, null, 2), 'utf8');
+
+  // 8. Deploy ONLY this site
+  note(`Deploying hosting:${hostingSiteId} to ${firebaseProjectId}...`);
+  const result = await runCli(
+    `firebase deploy --only hosting:${hostingSiteId} --project ${firebaseProjectId} --non-interactive`,
+    targetDir,
+    600_000
+  );
+  if (!result.ok) throw new Error(`Firebase deploy failed:\n${result.output.slice(-3000)}`);
+  const urlMatch = result.output.match(/Hosting URL:\s*(https:\/\/[^\s]+)/i);
+  return {
+    ok: true,
+    firebaseProjectId,
+    hostingSiteId,
+    hostingUrl: urlMatch ? urlMatch[1] : `https://${hostingSiteId}.web.app`,
+    createdNewSite: !siteExists,
+    framework: plan.framework,
+    publicDir,
+    steps,
+    log: result.output.slice(-4000),
+  };
+}
+
+/**
+ * Deploy Firestore/Storage/RTDB rules + indexes declared in firebase.json.
+ * These are PROJECT-WIDE, so we refuse shared projects (other Hosting sites)
+ * unless the caller explicitly confirms.
+ */
+async function deployBackend(opts) {
+  const { runCli, targetDir, firebaseProjectId, confirmSharedProject = false } = opts;
+  if (!ID_RE.test(firebaseProjectId || '')) throw Object.assign(new Error('Invalid Firebase Project ID.'), { status: 400 });
+  const cfg = readJson(path.join(targetDir, 'firebase.json'));
+  if (!cfg) throw Object.assign(new Error('No firebase.json found in this folder.'), { status: 422 });
+
+  const targets = [];
+  if (cfg.firestore?.rules) targets.push('firestore:rules');
+  if (cfg.firestore?.indexes) targets.push('firestore:indexes');
+  if (cfg.storage) targets.push('storage');
+  if (cfg.database) targets.push('database');
+  const requested = Array.isArray(opts.only) && opts.only.length ? opts.only : null;
+  const only = requested ? targets.filter((t) => requested.some((r) => t.startsWith(r))) : targets;
+  if (!only.length) {
+    throw Object.assign(new Error('firebase.json declares no firestore/storage/database rules to deploy.'), {
+      status: 422,
+    });
+  }
+
+  const sites = await listSites(runCli, firebaseProjectId, targetDir);
+  const ownSite = cfg.hosting?.site;
+  const otherApps = sites.filter((s) => s.siteId !== firebaseProjectId.toLowerCase() && s.siteId !== ownSite);
+  if (otherApps.length && !confirmSharedProject) {
+    throw Object.assign(
+      new Error(
+        `Project ${firebaseProjectId} hosts ${otherApps.length} other app(s) (${otherApps
+          .slice(0, 5)
+          .map((s) => s.siteId)
+          .join(', ')}). Rules are project-wide and would affect them. Use a dedicated Firebase project (firebase_create_project), or explicitly confirm the shared project.`
+      ),
+      { status: 409, code: 'SHARED_PROJECT' }
+    );
+  }
+
+  const result = await runCli(
+    `firebase deploy --only ${only.join(',')} --project ${firebaseProjectId} --non-interactive`,
+    targetDir,
+    300_000
+  );
+  if (!result.ok) throw new Error(`Rules deploy failed:\n${result.output.slice(-3000)}`);
+  return { ok: true, firebaseProjectId, deployed: only, log: result.output.slice(-3000) };
+}
+
+/** Create a brand-new dedicated Firebase project (+ default Firestore DB). */
+async function createProject(opts) {
+  const { runCli, cwd } = opts;
+  const projectId = slugify(opts.projectId);
+  if (!/^[a-z][a-z0-9-]{5,29}$/.test(projectId)) {
+    throw Object.assign(new Error('Project ID must be 6-30 chars: lowercase letters, digits, hyphens, starting with a letter.'), {
+      status: 400,
+    });
+  }
+  const displayName = String(opts.displayName || projectId).replace(/"/g, '').slice(0, 30);
+  const created = await runCli(
+    `firebase projects:create ${projectId} --display-name "${displayName}" --non-interactive`,
+    cwd,
+    180_000
+  );
+  if (!created.ok && !/already exists/i.test(created.output)) {
+    throw new Error(`Project creation failed:\n${created.output.slice(-1500)}`);
+  }
+  const steps = [`Created Firebase project ${projectId}`];
+  if (opts.createFirestore !== false) {
+    const location = /^[a-z0-9-]+$/.test(opts.location || '') ? opts.location : 'eur3';
+    const db = await runCli(
+      `firebase firestore:databases:create "(default)" --location ${location} --project ${projectId}`,
+      cwd,
+      120_000
+    );
+    steps.push(db.ok ? `Created Firestore (default) in ${location}` : `Firestore not created: ${db.output.slice(0, 300)}`);
+  }
+  return {
+    ok: true,
+    projectId,
+    consoleUrl: `https://console.firebase.google.com/project/${projectId}/overview`,
+    steps,
+    note: 'Enable Authentication providers and Cloud Storage once in the Firebase Console (not available via CLI).',
+  };
+}
+
+module.exports = {
+  detectBuildPlan,
+  deployHosting,
+  deployBackend,
+  createProject,
+  listSites,
+  parseCliJson,
+  slugify,
+};

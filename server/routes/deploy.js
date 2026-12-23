@@ -1,11 +1,37 @@
 const fs = require('fs');
 const path = require('path');
+const firebaseDeploy = require('../lib/firebaseDeploy');
+
+// Resolve a deploy target: a subfolder of the active project, "." for the project
+// root, or an absolute path to any existing local folder (e.g. a cloned repo).
+function resolveDeployTarget({ readStore, DEFAULT_WORKSPACE, safeResolve }, body) {
+  const store = readStore();
+  const folder = String(body?.folder || '').trim();
+  if (folder && path.isAbsolute(folder)) {
+    const abs = path.resolve(folder);
+    if (!fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) {
+      throw Object.assign(new Error(`Folder not found: ${folder}`), { status: 404 });
+    }
+    return abs;
+  }
+  const project = store.projects.find((p) => p.id === body?.projectId) || store.projects[0];
+  const root = project?.path || store.settings.workspacePath || DEFAULT_WORKSPACE;
+  let targetDir;
+  try {
+    targetDir = safeResolve(root, folder || '.');
+  } catch (err) {
+    throw Object.assign(err, { status: 403 });
+  }
+  if (!fs.existsSync(targetDir)) {
+    throw Object.assign(new Error(`Folder not found: ${folder}`), { status: 404 });
+  }
+  return targetDir;
+}
 
 function registerDeployRoutes(app, deps) {
   const {
     readStore,
     DEFAULT_WORKSPACE,
-    safeResolve,
     runCli,
     reaManager,
     validateBody,
@@ -64,20 +90,13 @@ function registerDeployRoutes(app, deps) {
   });
 
   app.post('/api/deploy/vercel', validateBody(deployVercelSchema), async (req, res) => {
-    const store = readStore();
-    const folder = String(req.body?.folder || '').trim();
-    const project = store.projects.find((p) => p.id === req.body?.projectId) || store.projects[0];
-    const root = project?.path || store.settings.workspacePath || DEFAULT_WORKSPACE;
     let targetDir;
     try {
-      targetDir = safeResolve(root, folder);
+      targetDir = resolveDeployTarget(deps, req.body);
     } catch (err) {
-      return res.status(403).json({ ok: false, error: err.message });
+      return res.status(err.status || 500).json({ ok: false, error: err.message });
     }
-    if (!fs.existsSync(targetDir)) {
-      return res.status(404).json({ ok: false, error: `Folder not found: ${folder}` });
-    }
-    const result = await runCli('vercel --prod --yes', targetDir, 180_000);
+    const result = await runCli('vercel --prod --yes', targetDir, 600_000);
     if (!result.ok) {
       return res
         .status(500)
@@ -92,9 +111,8 @@ function registerDeployRoutes(app, deps) {
   });
 
   app.post('/api/deploy/github', validateBody(deployGithubSchema), async (req, res) => {
-    const store = readStore();
     const folder = String(req.body?.folder || '').trim();
-    const repoName = String(req.body?.repoName || folder)
+    const repoName = String(req.body?.repoName || path.basename(folder))
       .toLowerCase()
       .replace(/[^a-z0-9._-]+/g, '-')
       .replace(/^-+|-+$/g, '');
@@ -104,16 +122,11 @@ function registerDeployRoutes(app, deps) {
       return res.status(400).json({ ok: false, error: 'Project folder and repo name are required.' });
     }
 
-    const project = store.projects.find((p) => p.id === req.body?.projectId) || store.projects[0];
-    const root = project?.path || store.settings.workspacePath || DEFAULT_WORKSPACE;
     let targetDir;
     try {
-      targetDir = safeResolve(root, folder);
+      targetDir = resolveDeployTarget(deps, req.body);
     } catch (err) {
-      return res.status(403).json({ ok: false, error: err.message });
-    }
-    if (!fs.existsSync(targetDir)) {
-      return res.status(404).json({ ok: false, error: `Folder not found: ${folder}` });
+      return res.status(err.status || 500).json({ ok: false, error: err.message });
     }
 
     const giPath = path.join(targetDir, '.gitignore');
@@ -182,137 +195,64 @@ function registerDeployRoutes(app, deps) {
     res.json({ ok: true, projectId: firebaseProjectId, sites });
   });
 
-  app.post('/api/deploy/firebase', validateBody(deployFirebaseSchema), async (req, res) => {
-    const store = readStore();
-    const folder = String(req.body?.folder || '').trim();
-    const firebaseProjectId = String(req.body?.firebaseProjectId || '').trim();
-    const publicDir = String(req.body?.publicDir || '.').trim() || '.';
-    const hostingSiteId = String(req.body?.hostingSiteId || '')
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9-]+/g, '-')
-      .replace(/^-+|-+$/g, '');
-    const allowOverwriteExisting = req.body?.allowOverwriteExisting === true;
-
-    if (!folder || !firebaseProjectId) {
-      return res.status(400).json({ ok: false, error: 'Project folder and Firebase Project ID are required.' });
-    }
-    if (!/^[a-z0-9-]+$/i.test(firebaseProjectId)) {
-      return res.status(400).json({ ok: false, error: 'Invalid Firebase Project ID.' });
-    }
-    if (!hostingSiteId) {
-      return res.status(400).json({
-        ok: false,
-        error:
-          'Enter a dedicated Hosting Site ID (e.g. openmuse-app) so no existing site in this project is overwritten.',
-      });
-    }
-    if (hostingSiteId === firebaseProjectId.toLowerCase() && !allowOverwriteExisting) {
-      return res.status(400).json({
-        ok: false,
-        error: `Refusing to overwrite the default site "${firebaseProjectId}". Pick a unique Site ID (e.g. ${folder}-app) so other apps stay untouched.`,
-      });
-    }
-
-    const project = store.projects.find((p) => p.id === req.body?.projectId) || store.projects[0];
-    const root = project?.path || store.settings.workspacePath || DEFAULT_WORKSPACE;
-    let targetDir;
+  app.get('/api/deploy/firebase/plan', (req, res) => {
     try {
-      targetDir = safeResolve(root, folder);
+      const targetDir = resolveDeployTarget(deps, req.query);
+      const plan = firebaseDeploy.detectBuildPlan(targetDir);
+      res.json({ ok: true, targetDir, framework: plan.framework, publicDir: plan.publicDir, appRel: plan.appRel, pm: plan.pm || null });
     } catch (err) {
-      return res.status(403).json({ ok: false, error: err.message });
+      res.status(err.status || 500).json({ ok: false, error: err.message });
     }
-    if (!fs.existsSync(targetDir)) {
-      return res.status(404).json({ ok: false, error: `Folder not found: ${folder}` });
-    }
+  });
 
-    const listRes = await runCli(
-      `firebase hosting:sites:list --project ${firebaseProjectId} --json`,
-      targetDir,
-      20_000
-    );
-    let existingSiteIds = [];
+  app.post('/api/deploy/firebase', validateBody(deployFirebaseSchema), async (req, res) => {
     try {
-      const parsed = JSON.parse(listRes.stdout || '{}');
-      const rawSites = parsed.result?.sites || parsed.result || [];
-      if (Array.isArray(rawSites)) {
-        existingSiteIds = rawSites.map((s) =>
-          ((s.name || '').split('/').pop() || s.site || s.id || '').toLowerCase()
-        );
-      }
-    } catch (err) { console.warn('[server/routes/deploy.js]', err?.message || err); }
-
-    const siteExists = existingSiteIds.includes(hostingSiteId);
-    if (siteExists && !allowOverwriteExisting) {
-      return res.status(409).json({
-        ok: false,
-        code: 'SITE_EXISTS',
-        error: `Site "${hostingSiteId}" already exists in ${firebaseProjectId}. Choose a new unique Site ID — or check "Allow updating existing site" if this is the same app.`,
-      });
-    }
-
-    if (!siteExists) {
-      const createRes = await runCli(
-        `firebase hosting:sites:create ${hostingSiteId} --project ${firebaseProjectId} --non-interactive`,
+      const targetDir = resolveDeployTarget(deps, req.body);
+      const result = await firebaseDeploy.deployHosting({
+        runCli,
         targetDir,
-        30_000
-      );
-      if (!createRes.ok && !/already exists/i.test(createRes.output)) {
-        return res.status(500).json({
-          ok: false,
-          error: `Could not create isolated site "${hostingSiteId}": ${createRes.output}`,
-        });
-      }
+        firebaseProjectId: String(req.body?.firebaseProjectId || '').trim(),
+        hostingSiteId: req.body?.hostingSiteId || req.body?.siteId,
+        publicDir: String(req.body?.publicDir || '').trim(),
+        allowOverwriteExisting: req.body?.allowOverwriteExisting === true || req.body?.allowOverwrite === true,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(err.status || 500).json({ ok: false, code: err.code, error: err.message });
     }
+  });
 
-    const fbConfigPath = path.join(targetDir, 'firebase.json');
-    let existingFbConfig = {};
-    if (fs.existsSync(fbConfigPath)) {
-      try {
-        existingFbConfig = JSON.parse(fs.readFileSync(fbConfigPath, 'utf8'));
-      } catch (err) {
-        console.warn('[server/routes/deploy.js] Could not parse existing firebase.json:', err?.message || err);
-        existingFbConfig = {};
-      }
+  app.post('/api/deploy/firebase/backend', async (req, res) => {
+    try {
+      const targetDir = resolveDeployTarget(deps, req.body);
+      const result = await firebaseDeploy.deployBackend({
+        runCli,
+        targetDir,
+        firebaseProjectId: String(req.body?.firebaseProjectId || '').trim(),
+        only: Array.isArray(req.body?.only) ? req.body.only.map(String) : null,
+        confirmSharedProject: req.body?.confirmSharedProject === true,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(err.status || 500).json({ ok: false, code: err.code, error: err.message });
     }
-    const fbConfig = {
-      ...existingFbConfig,
-      hosting: {
-        site: hostingSiteId,
-        public: publicDir,
-        ignore: ['firebase.json', '**/.*', '**/node_modules/**'],
-        rewrites: [{ source: '**', destination: '/index.html' }],
-      },
-    };
-    fs.writeFileSync(fbConfigPath, JSON.stringify(fbConfig, null, 2), 'utf8');
-    fs.writeFileSync(
-      path.join(targetDir, '.firebaserc'),
-      JSON.stringify({ projects: { default: firebaseProjectId } }, null, 2),
-      'utf8'
-    );
+  });
 
-    const result = await runCli(
-      `firebase deploy --only hosting:${hostingSiteId} --project ${firebaseProjectId} --non-interactive`,
-      targetDir,
-      180_000
-    );
-
-    const urlMatch = result.output.match(/Hosting URL:\s*(https:\/\/[^\s]+)/i);
-    const hostingUrl = urlMatch ? urlMatch[1] : `https://${hostingSiteId}.web.app`;
-
-    if (!result.ok) {
-      return res.status(500).json({ ok: false, error: result.output || 'Firebase deploy failed.' });
+  app.post('/api/deploy/firebase/project', async (req, res) => {
+    try {
+      const result = await firebaseDeploy.createProject({
+        runCli,
+        cwd: DEFAULT_WORKSPACE,
+        projectId: req.body?.projectId,
+        displayName: req.body?.displayName,
+        location: req.body?.location,
+        createFirestore: req.body?.createFirestore !== false,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(err.status || 500).json({ ok: false, error: err.message });
     }
-
-    res.json({
-      ok: true,
-      firebaseProjectId,
-      hostingSiteId,
-      hostingUrl,
-      createdNewSite: !siteExists,
-      log: result.output,
-    });
   });
 }
 
-module.exports = { registerDeployRoutes };
+module.exports = { registerDeployRoutes, resolveDeployTarget };

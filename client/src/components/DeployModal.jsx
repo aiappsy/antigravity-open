@@ -38,7 +38,7 @@ export default function DeployModal({
   // Firebase state (multi-site isolated by default)
   const [fbProjectId, setFbProjectId] = useState('');
   const [hostingSiteId, setHostingSiteId] = useState('');
-  const [publicDir, setPublicDir] = useState('.');
+  const [publicDir, setPublicDir] = useState('auto');
   const [existingSites, setExistingSites] = useState([]);
   const [loadingSites, setLoadingSites] = useState(false);
   const [allowOverwrite, setAllowOverwrite] = useState(false);

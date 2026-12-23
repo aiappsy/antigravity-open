@@ -21,7 +21,8 @@ const { readLocalFileWithPdfSupport } = require('./lib/localFileReader');
 const { registerWorkspaceRoutes } = require('./routes/workspace');
 const { registerIntegrationRoutes } = require('./routes/integrations');
 const { registerAntigravityRoutes } = require('./routes/antigravity');
-const { registerDeployRoutes } = require('./routes/deploy');
+const { registerDeployRoutes, resolveDeployTarget } = require('./routes/deploy');
+const firebaseDeploy = require('./lib/firebaseDeploy');
 const { registerCoreAndModelRoutes } = require('./routes/models');
 const { registerOpenHandsRoutes } = require('./routes/openhands');
 const {
@@ -186,7 +187,7 @@ const AGENT_TOOLS = [
       parameters: {
         type: 'object',
         properties: {
-          folder: { type: 'string', description: 'Subfolder name inside workspace (e.g. muse-clone-app)' },
+          folder: { type: 'string', description: 'Subfolder inside the active project (e.g. muse-clone-app), "." for the project root, or an ABSOLUTE local path (e.g. C:\\Users\\me\\code\\chatwave)' },
           repoName: { type: 'string', description: 'GitHub repository name to create or push to' },
           visibility: { type: 'string', enum: ['private', 'public'], description: 'Repo visibility for new repos (default private)' },
         },
@@ -223,16 +224,63 @@ const AGENT_TOOLS = [
     type: 'function',
     function: {
       name: 'firebase_deploy_isolated',
-      description: 'Safely deploy a project subfolder to its OWN dedicated Firebase Hosting site (creates the site if new; refuses to overwrite any existing or default site).',
+      description: 'Build and deploy a web app to its OWN dedicated Firebase Hosting site. Auto-detects Next.js (static export) / Vite / CRA / Astro / plain HTML and pnpm/yarn/npm monorepos (e.g. apps/web), installs deps, injects the target project Firebase web config into env, builds, creates the site if new, and deploys ONLY that site (never overwrites other/default sites). Can take several minutes.',
       parameters: {
         type: 'object',
         properties: {
-          folder: { type: 'string', description: 'Subfolder name inside workspace (e.g. muse-clone-app)' },
-          firebaseProjectId: { type: 'string', description: 'Firebase project ID (e.g. my-firebase-project)' },
-          hostingSiteId: { type: 'string', description: 'Unique dedicated Hosting site ID (e.g. my-app-web) — must NOT match any existing app site' },
-          publicDir: { type: 'string', description: 'Public directory inside folder (default ".")' },
+          folder: { type: 'string', description: 'Subfolder inside the active project, "." for the project root, or an ABSOLUTE local path to the repo root' },
+          firebaseProjectId: { type: 'string', description: 'Firebase project ID (from firebase_list_projects or firebase_create_project)' },
+          hostingSiteId: { type: 'string', description: 'Unique dedicated Hosting site ID (e.g. chatwave-app) — must NOT match any existing app site' },
+          publicDir: { type: 'string', description: 'Optional manual build output dir. Leave empty for auto-detect.' },
         },
         required: ['folder', 'firebaseProjectId', 'hostingSiteId'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'firebase_deploy_backend',
+      description: 'Deploy Firestore rules + indexes, Cloud Storage rules, and Realtime Database rules declared in the folder firebase.json. These are PROJECT-WIDE: refused on projects hosting other apps unless confirmSharedProject is true (prefer a dedicated project). Always requires user approval.',
+      parameters: {
+        type: 'object',
+        properties: {
+          folder: { type: 'string', description: 'Folder containing firebase.json (subfolder, ".", or absolute path)' },
+          firebaseProjectId: { type: 'string', description: 'Firebase project ID' },
+          only: { type: 'array', items: { type: 'string', enum: ['firestore', 'storage', 'database'] }, description: 'Optional subset; default = everything declared' },
+          confirmSharedProject: { type: 'boolean', description: 'Only true if the user explicitly accepted affecting other apps in this project' },
+        },
+        required: ['folder', 'firebaseProjectId'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'firebase_create_project',
+      description: 'Create a brand-new dedicated Firebase project (best isolation: rules/auth never affect other apps) and its default Firestore database. Always requires user approval.',
+      parameters: {
+        type: 'object',
+        properties: {
+          projectId: { type: 'string', description: 'Globally unique ID, 6-30 chars, lowercase/digits/hyphens (e.g. chatwave-prod-7k2)' },
+          displayName: { type: 'string', description: 'Human-readable name' },
+          location: { type: 'string', description: 'Firestore location (default eur3)' },
+        },
+        required: ['projectId'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'vercel_deploy',
+      description: 'Deploy a folder to Vercel production with the authenticated local vercel CLI (use for Next.js apps with server features).',
+      parameters: {
+        type: 'object',
+        properties: {
+          folder: { type: 'string', description: 'Subfolder, ".", or absolute path' },
+        },
+        required: ['folder'],
       },
     },
   },
@@ -308,6 +356,16 @@ function safeResolve(workspaceRoot, relativePath = '') {
   return resolved;
 }
 
+const DEPLOY_TOOL_NAMES = [
+  'github_push',
+  'firebase_list_projects',
+  'firebase_list_sites',
+  'firebase_deploy_isolated',
+  'firebase_deploy_backend',
+  'firebase_create_project',
+  'vercel_deploy',
+];
+
 async function executeDeployTool(fnName, args, workspaceRoot, projectId) {
   const base = `http://127.0.0.1:${activePort}`;
   const authHeaders = {
@@ -339,28 +397,54 @@ async function executeDeployTool(fnName, args, workspaceRoot, projectId) {
     return `Accessible Firebase projects:\n${projects.map((p) => `- ${p.projectId} (${p.displayName})`).join('\n')}`;
   }
   if (fnName === 'firebase_list_sites') {
-    const r = await fetch(`${base}/api/deploy/firebase/sites?projectId=${encodeURIComponent(args.firebaseProjectId || '')}`);
-    const d = await r.json();
-    if (!d.ok) return `Could not list Firebase sites: ${d.error}`;
-    return `Existing sites in ${d.projectId}:\n${(d.sites || []).map((s) => `- ${s.siteId} (${s.type})`).join('\n') || '(none)'}`;
+    const id = String(args.firebaseProjectId || '').trim();
+    if (!/^[a-z0-9-]+$/i.test(id)) return 'Invalid Firebase Project ID.';
+    const sites = await firebaseDeploy.listSites(runCli, id, DEFAULT_WORKSPACE);
+    return `Existing sites in ${id}:\n${sites.map((s) => `- ${s.siteId} (${s.type})`).join('\n') || '(none)'}`;
   }
-  if (fnName === 'firebase_deploy_isolated') {
-    const r = await fetch(`${base}/api/deploy/firebase`, {
-      method: 'POST',
-      headers: authHeaders,
-      body: JSON.stringify({
-        projectId,
-        folder: args.folder,
-        firebaseProjectId: args.firebaseProjectId,
+  const resolveTarget = () =>
+    resolveDeployTarget({ readStore, DEFAULT_WORKSPACE, safeResolve }, { folder: args.folder, projectId });
+  try {
+    if (fnName === 'firebase_deploy_isolated') {
+      const d = await firebaseDeploy.deployHosting({
+        runCli,
+        targetDir: resolveTarget(),
+        firebaseProjectId: String(args.firebaseProjectId || '').trim(),
         hostingSiteId: args.hostingSiteId,
-        publicDir: args.publicDir || '.',
+        publicDir: args.publicDir || '',
         allowOverwriteExisting: false,
-      }),
-    });
-    const d = await r.json();
-    return d.ok
-      ? `Deployed safely to isolated site: ${d.hostingUrl} (project: ${d.firebaseProjectId}, site: ${d.hostingSiteId})`
-      : `Firebase deploy blocked/failed: ${d.error}`;
+      });
+      return `DEPLOY SUCCEEDED. Live URL: ${d.hostingUrl}\nProject: ${d.firebaseProjectId} | Site: ${d.hostingSiteId} | Framework: ${d.framework} | Output: ${d.publicDir}\nSteps:\n- ${d.steps.join('\n- ')}`;
+    }
+    if (fnName === 'firebase_deploy_backend') {
+      const d = await firebaseDeploy.deployBackend({
+        runCli,
+        targetDir: resolveTarget(),
+        firebaseProjectId: String(args.firebaseProjectId || '').trim(),
+        only: Array.isArray(args.only) ? args.only : null,
+        confirmSharedProject: args.confirmSharedProject === true,
+      });
+      return `BACKEND DEPLOY SUCCEEDED for ${d.firebaseProjectId}: ${d.deployed.join(', ')}`;
+    }
+    if (fnName === 'firebase_create_project') {
+      const d = await firebaseDeploy.createProject({
+        runCli,
+        cwd: DEFAULT_WORKSPACE,
+        projectId: args.projectId,
+        displayName: args.displayName,
+        location: args.location,
+      });
+      return `PROJECT CREATED: ${d.projectId}\n${d.steps.join('\n')}\nConsole: ${d.consoleUrl}\nNote: ${d.note}`;
+    }
+    if (fnName === 'vercel_deploy') {
+      const dir = resolveTarget();
+      const r = await runCli('vercel --prod --yes', dir, 600_000);
+      if (!r.ok) return `Vercel deploy FAILED: ${r.output.slice(-1500)}`;
+      const url = r.output.match(/https:\/\/[a-z0-9.-]+\.vercel\.app[^\s]*/i);
+      return `VERCEL DEPLOY SUCCEEDED${url ? `: ${url[0]}` : ''}`;
+    }
+  } catch (err) {
+    return `${fnName} FAILED (nothing was deployed): ${err.message}`;
   }
   return `Unknown deploy tool: ${fnName}`;
 }
@@ -953,7 +1037,7 @@ function autoDetectReaTarget(text = '') {
   const llmMessages = [
     {
       role: 'system',
-      content: `${store.customizations.globalRules || ''}${APP_ARCHITECT_PLAYBOOK}${reaSkillSuffix}${tregSkillSuffix}\n\nIMPORTANT: You run locally inside Open Gravity on the user's computer and DO have direct access to their local filesystem via tools: \`read_file\` (inside workspace: ${workspaceRoot}), \`read_local_file\` (ANY explicit absolute path on the user's machine, including PDFs — extracts text automatically), \`write_file\`, \`edit_file\`, \`grep_search\`, and \`run_command\`. NEVER say you cannot access local files or ask the user to upload a file when they give you a path — call \`read_local_file\` immediately! Current recommended strategy for this message: **${strategy.label}** (${strategy.reason}).${strategy.missing?.length ? ` Missing connections: ${strategy.missing.join('; ')}.` : ''} Use tools directly when asked to read, edit, run commands, push to GitHub (\`github_push\`), or deploy isolated to Firebase (\`firebase_list_projects\`, \`firebase_list_sites\`, \`firebase_deploy_isolated\`).\n\nSTRICT TOOL HONESTY (NEVER VIOLATE): NEVER claim you ran a command, pushed to GitHub, deployed Firebase rules, deployed Hosting, edited a file, or that an app/URL is live unless a tool actually ran and returned success in THIS turn. NEVER write fake "Running: ..." logs or placeholder URLs like \`https://YOUR_FIREBASE_PROJECT_ID.web.app\`. If you need a Firebase project ID or site ID, call \`firebase_list_projects\` and \`firebase_list_sites\` first (never overwrite existing/default sites). Finish with one short natural suggestion for the next step.`,
+      content: `${store.customizations.globalRules || ''}${APP_ARCHITECT_PLAYBOOK}${reaSkillSuffix}${tregSkillSuffix}\n\nIMPORTANT: You run locally inside Open Gravity on the user's computer and DO have direct access to their local filesystem via tools: \`read_file\` (inside workspace: ${workspaceRoot}), \`read_local_file\` (ANY explicit absolute path on the user's machine, including PDFs — extracts text automatically), \`write_file\`, \`edit_file\`, \`grep_search\`, and \`run_command\`. NEVER say you cannot access local files or ask the user to upload a file when they give you a path — call \`read_local_file\` immediately! Current recommended strategy for this message: **${strategy.label}** (${strategy.reason}).${strategy.missing?.length ? ` Missing connections: ${strategy.missing.join('; ')}.` : ''} Use tools directly when asked to read, edit, run commands, push to GitHub (\`github_push\`), or deploy (\`firebase_list_projects\`, \`firebase_list_sites\`, \`firebase_create_project\`, \`firebase_deploy_isolated\`, \`firebase_deploy_backend\`, \`vercel_deploy\`). Deploy tools accept a subfolder, "." for the active project root, or an ABSOLUTE local path.\n\nFIREBASE DEPLOY WORKFLOW: 1) \`firebase_list_projects\` to get real IDs. 2) For apps with their own Auth/Firestore/Storage/RTDB rules, recommend a DEDICATED project (\`firebase_create_project\`) so rules never affect other apps; otherwise use \`firebase_list_sites\` and pick a new unique site ID. 3) \`firebase_deploy_backend\` for rules/indexes (project-wide — only on dedicated projects or with explicit user consent). 4) \`firebase_deploy_isolated\` builds (Next.js static export, Vite, monorepos) and deploys only the dedicated Hosting site. Report the exact URL the tool returned. If a tool FAILED, say so and show the error.\n\nSTRICT TOOL HONESTY (NEVER VIOLATE): NEVER claim you ran a command, pushed to GitHub, deployed Firebase rules, deployed Hosting, edited a file, or that an app/URL is live unless a tool actually ran and returned success in THIS turn. NEVER write fake "Running: ..." logs or placeholder URLs like \`https://YOUR_FIREBASE_PROJECT_ID.web.app\`. If you need a Firebase project ID or site ID, call \`firebase_list_projects\` and \`firebase_list_sites\` first (never overwrite existing/default sites). Finish with one short natural suggestion for the next step.`,
     },
     ...conv.messages.map((m) => ({ role: m.role, content: m.content })),
   ];
@@ -1049,8 +1133,10 @@ function autoDetectReaTarget(text = '') {
             result = await runParallelSubagents(parsedArgs.tasks, store);
           } else if (mcpRegistry.findTool(fnName)) {
             result = await mcpRegistry.callTool(fnName, parsedArgs).catch((e) => `MCP error: ${e.message}`);
-          } else if (['github_push', 'firebase_list_projects', 'firebase_list_sites', 'firebase_deploy_isolated'].includes(fnName)) {
-            if (!['firebase_list_projects', 'firebase_list_sites'].includes(fnName) && store.settings.approvalMode === 'ask') {
+          } else if (DEPLOY_TOOL_NAMES.includes(fnName)) {
+            const alwaysAsk = ['firebase_deploy_backend', 'firebase_create_project'].includes(fnName);
+            const readOnly = ['firebase_list_projects', 'firebase_list_sites'].includes(fnName);
+            if (!readOnly && (alwaysAsk || store.settings.approvalMode === 'ask')) {
               const approved = await requestApproval(sendEvent, fnName, parsedArgs, (id) => myApprovals.add(id));
               result = approved
                 ? await executeDeployTool(fnName, parsedArgs, workspaceRoot, project?.id)
