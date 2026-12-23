@@ -41,6 +41,7 @@ const mcpRegistry = new McpRegistry();
 
 const app = express();
 const PORT = process.env.PORT || 3456;
+let activePort = PORT;
 
 // SECURITY: this server can read/write files and run shell commands on the host,
 // so it must only ever be reachable from this machine, by our own UI.
@@ -196,6 +197,17 @@ const AGENT_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'firebase_list_projects',
+      description: 'List Firebase projects accessible via the authenticated local firebase CLI so you can use a real project ID instead of guessing.',
+      parameters: {
+        type: 'object',
+        properties: {},
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'firebase_list_sites',
       description: 'List existing Firebase Hosting sites in a project so you never overwrite another live app.',
       parameters: {
@@ -297,12 +309,15 @@ function safeResolve(workspaceRoot, relativePath = '') {
 }
 
 async function executeDeployTool(fnName, args, workspaceRoot, projectId) {
-  const port = process.env.PORT || 3456;
-  const base = `http://127.0.0.1:${port}`;
+  const base = `http://127.0.0.1:${activePort}`;
+  const authHeaders = {
+    'Content-Type': 'application/json',
+    'X-Local-Auth': getSessionToken(),
+  };
   if (fnName === 'github_push') {
     const r = await fetch(`${base}/api/deploy/github`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({
         projectId,
         folder: args.folder,
@@ -313,6 +328,16 @@ async function executeDeployTool(fnName, args, workspaceRoot, projectId) {
     const d = await r.json();
     return d.ok ? `Pushed to GitHub: ${d.repoUrl} (${d.visibility})` : `GitHub push failed: ${d.error}`;
   }
+  if (fnName === 'firebase_list_projects') {
+    const r = await fetch(`${base}/api/deploy/status`);
+    const d = await r.json();
+    if (!d.firebase?.connected) {
+      return 'Firebase CLI is not connected/authenticated. Ask the user to run `firebase login` or check Deploy Center.';
+    }
+    const projects = d.firebase.projects || [];
+    if (!projects.length) return 'No Firebase projects found on this account.';
+    return `Accessible Firebase projects:\n${projects.map((p) => `- ${p.projectId} (${p.displayName})`).join('\n')}`;
+  }
   if (fnName === 'firebase_list_sites') {
     const r = await fetch(`${base}/api/deploy/firebase/sites?projectId=${encodeURIComponent(args.firebaseProjectId || '')}`);
     const d = await r.json();
@@ -322,7 +347,7 @@ async function executeDeployTool(fnName, args, workspaceRoot, projectId) {
   if (fnName === 'firebase_deploy_isolated') {
     const r = await fetch(`${base}/api/deploy/firebase`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({
         projectId,
         folder: args.folder,
@@ -928,7 +953,7 @@ function autoDetectReaTarget(text = '') {
   const llmMessages = [
     {
       role: 'system',
-      content: `${store.customizations.globalRules || ''}${APP_ARCHITECT_PLAYBOOK}${reaSkillSuffix}${tregSkillSuffix}\n\nIMPORTANT: You run locally inside Open Gravity on the user's computer and DO have direct access to their local filesystem via tools: \`read_file\` (inside workspace: ${workspaceRoot}), \`read_local_file\` (ANY explicit absolute path on the user's machine, including PDFs — extracts text automatically), \`write_file\`, \`edit_file\`, \`grep_search\`, and \`run_command\`. NEVER say you cannot access local files or ask the user to upload a file when they give you a path — call \`read_local_file\` immediately! Current recommended strategy for this message: **${strategy.label}** (${strategy.reason}).${strategy.missing?.length ? ` Missing connections: ${strategy.missing.join('; ')}.` : ''} Use tools directly when asked to read, edit, run commands, push to GitHub (github_push), or deploy isolated to Firebase (firebase_list_sites / firebase_deploy_isolated). Finish with one short natural suggestion for the next step.`,
+      content: `${store.customizations.globalRules || ''}${APP_ARCHITECT_PLAYBOOK}${reaSkillSuffix}${tregSkillSuffix}\n\nIMPORTANT: You run locally inside Open Gravity on the user's computer and DO have direct access to their local filesystem via tools: \`read_file\` (inside workspace: ${workspaceRoot}), \`read_local_file\` (ANY explicit absolute path on the user's machine, including PDFs — extracts text automatically), \`write_file\`, \`edit_file\`, \`grep_search\`, and \`run_command\`. NEVER say you cannot access local files or ask the user to upload a file when they give you a path — call \`read_local_file\` immediately! Current recommended strategy for this message: **${strategy.label}** (${strategy.reason}).${strategy.missing?.length ? ` Missing connections: ${strategy.missing.join('; ')}.` : ''} Use tools directly when asked to read, edit, run commands, push to GitHub (\`github_push\`), or deploy isolated to Firebase (\`firebase_list_projects\`, \`firebase_list_sites\`, \`firebase_deploy_isolated\`).\n\nSTRICT TOOL HONESTY (NEVER VIOLATE): NEVER claim you ran a command, pushed to GitHub, deployed Firebase rules, deployed Hosting, edited a file, or that an app/URL is live unless a tool actually ran and returned success in THIS turn. NEVER write fake "Running: ..." logs or placeholder URLs like \`https://YOUR_FIREBASE_PROJECT_ID.web.app\`. If you need a Firebase project ID or site ID, call \`firebase_list_projects\` and \`firebase_list_sites\` first (never overwrite existing/default sites). Finish with one short natural suggestion for the next step.`,
     },
     ...conv.messages.map((m) => ({ role: m.role, content: m.content })),
   ];
@@ -1024,8 +1049,8 @@ function autoDetectReaTarget(text = '') {
             result = await runParallelSubagents(parsedArgs.tasks, store);
           } else if (mcpRegistry.findTool(fnName)) {
             result = await mcpRegistry.callTool(fnName, parsedArgs).catch((e) => `MCP error: ${e.message}`);
-          } else if (['github_push', 'firebase_list_sites', 'firebase_deploy_isolated'].includes(fnName)) {
-            if (fnName !== 'firebase_list_sites' && store.settings.approvalMode === 'ask') {
+          } else if (['github_push', 'firebase_list_projects', 'firebase_list_sites', 'firebase_deploy_isolated'].includes(fnName)) {
+            if (!['firebase_list_projects', 'firebase_list_sites'].includes(fnName) && store.settings.approvalMode === 'ask') {
               const approved = await requestApproval(sendEvent, fnName, parsedArgs, (id) => myApprovals.add(id));
               result = approved
                 ? await executeDeployTool(fnName, parsedArgs, workspaceRoot, project?.id)
@@ -1457,6 +1482,7 @@ app.use((err, req, res, _next) => {
 });
 
 function startServer(port = PORT) {
+  activePort = port;
   refreshFxRates().catch(() => {});
   return new Promise((resolve) => {
     const srv = app.listen(port, '127.0.0.1', () => {

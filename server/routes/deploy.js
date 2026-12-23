@@ -265,7 +265,18 @@ function registerDeployRoutes(app, deps) {
       }
     }
 
+    const fbConfigPath = path.join(targetDir, 'firebase.json');
+    let existingFbConfig = {};
+    if (fs.existsSync(fbConfigPath)) {
+      try {
+        existingFbConfig = JSON.parse(fs.readFileSync(fbConfigPath, 'utf8'));
+      } catch (err) {
+        console.warn('[server/routes/deploy.js] Could not parse existing firebase.json:', err?.message || err);
+        existingFbConfig = {};
+      }
+    }
     const fbConfig = {
+      ...existingFbConfig,
       hosting: {
         site: hostingSiteId,
         public: publicDir,
@@ -273,7 +284,7 @@ function registerDeployRoutes(app, deps) {
         rewrites: [{ source: '**', destination: '/index.html' }],
       },
     };
-    fs.writeFileSync(path.join(targetDir, 'firebase.json'), JSON.stringify(fbConfig, null, 2), 'utf8');
+    fs.writeFileSync(fbConfigPath, JSON.stringify(fbConfig, null, 2), 'utf8');
     fs.writeFileSync(
       path.join(targetDir, '.firebaserc'),
       JSON.stringify({ projects: { default: firebaseProjectId } }, null, 2),
