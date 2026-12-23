@@ -1,6 +1,6 @@
 # Open Gravity
 
-**Stop burning $20/mo in AI IDE credits. Inspect, enrich, build, and safely deploy apps for pennies.**
+**The open-source Antigravity alternative — stop burning $20/mo in AI IDE credits. Inspect, enrich, build, and safely deploy apps for pennies.**
 
 > **One workflow:** Paste a live URL or idea → **REA MCP** inspects with evidence → **Auto-Router** picks the cheapest capable OpenRouter model → **Live side-by-side Preview** updates in real time → **Turn Budget Guard** caps spend (default `$0.25`/turn) → **1-click isolated deploy** to GitHub, Firebase multi-site Hosting, or Vercel.
 
@@ -9,7 +9,9 @@
 [![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![CI](https://github.com/aiappsy/open-gravity/actions/workflows/ci.yml/badge.svg)](https://github.com/aiappsy/open-gravity/actions/workflows/ci.yml)
 
-**Open Gravity** is an open-source, self-owned AI workbench (Electron + React + Express) built for developers who want a fast, visual agentic workspace — **with full model freedom, radical cost control, and zero vendor lock-in.**
+**Open Gravity** is an open-source, self-owned AI workbench (Electron + React + Express) inspired by **Google Antigravity** and built for developers who want a fast, visual agentic workspace — **with full model freedom (BYOK OpenRouter), radical cost control, two-way Antigravity Sync, and zero vendor lock-in.**
+
+> *Note: Open Gravity is an independent, MIT-licensed open-source alternative and companion to Google Antigravity — not affiliated with or endorsed by Google.*
 
 ---
 
@@ -46,6 +48,18 @@
    - **App Architect & Guiding Agent:** Recommends `AI Model Direct` vs `REA` vs `Treg Tools` vs `Hybrid` and renders one-click **`Next Step`** cards.
    - **1-click & chat deploys** to **GitHub** (`gh` CLI), **isolated Firebase multi-site Hosting** (lists existing sites and blocks overwriting default/live apps), and **Vercel** (`vercel --prod`).
    - Optional **OpenHands (Docker)** engine support and **Antigravity Sync**.
+
+---
+
+## Open Gravity vs. Google Antigravity
+
+Open Gravity gives you a familiar **Antigravity-style workflow** (chat + sidebar + side-by-side live Preview Pane + parallel subagents + MCP tools) while solving the biggest limits developers hit:
+
+- **Bring Your Own Key (OpenRouter):** Use 400+ models instead of being tied to one vendor's credit pool.
+- **Cost-First Auto-Routing + Hard Cap:** Automatically uses the cheapest capable model per turn and pauses with a `BUDGET` approval card at `$0.25`/turn (configurable).
+- **Built-in REA Reverse Engineering & Treg Tools:** Inspect live websites/apps with concrete evidence and call 4,500+ pay-per-call APIs right from chat.
+- **Two-Way Antigravity Sync:** Syncs global rules from `~/.gemini/GEMINI.md` and exports Open Gravity conversations as Markdown so Google Antigravity and Open Gravity share knowledge seamlessly.
+- **Self-Owned & MIT Licensed:** Runs locally as a web or Electron desktop app with isolated multi-site Firebase, GitHub, and Vercel deploys.
 
 ---
 
