@@ -1,3 +1,14 @@
+const {
+  validateBody,
+  mcpServerSchema,
+  strategySchema,
+  tregSettingsSchema,
+  tregTestSchema,
+  reaSettingsSchema,
+  reaBrowserLaunchSchema,
+  reaConnectSchema,
+} = require('../lib/schemas');
+
 function registerIntegrationRoutes(app, deps) {
   const {
     readStore,
@@ -7,8 +18,6 @@ function registerIntegrationRoutes(app, deps) {
     reaManager,
     selectStrategyForTask,
     selectModelForTask,
-    validateBody,
-    mcpServerSchema,
   } = deps;
 
   // ---------- Custom Open MCP Plugin Registry ----------
@@ -60,7 +69,7 @@ function registerIntegrationRoutes(app, deps) {
   });
 
   // ---------- App Build Strategy Advisor (AI Model vs REA vs Treg) ----------
-  app.post('/api/advisor/strategy', (req, res) => {
+  app.post('/api/advisor/strategy', validateBody(strategySchema), (req, res) => {
     const store = readStore();
     const idea = String(req.body?.idea || '').trim();
     const tregStatus = tregManager.getStatus(store.settings);
@@ -95,7 +104,7 @@ function registerIntegrationRoutes(app, deps) {
     res.json(tregManager.getStatus(store.settings));
   });
 
-  app.post('/api/treg/settings', (req, res) => {
+  app.post('/api/treg/settings', validateBody(tregSettingsSchema), (req, res) => {
     const store = readStore();
     const { tregBaseUrl, tregToken, tregEnabled, tregSkillEnabled } = req.body || {};
     if (typeof tregBaseUrl === 'string' && tregBaseUrl.trim()) {
@@ -110,7 +119,7 @@ function registerIntegrationRoutes(app, deps) {
     res.json(tregManager.getStatus(store.settings));
   });
 
-  app.post('/api/treg/test', async (req, res) => {
+  app.post('/api/treg/test', validateBody(tregTestSchema), async (req, res) => {
     const store = readStore();
     const settings = {
       ...store.settings,
@@ -140,7 +149,7 @@ function registerIntegrationRoutes(app, deps) {
     res.json({ ...reaManager.getStatus(store.settings), browser });
   });
 
-  app.post('/api/rea/settings', async (req, res) => {
+  app.post('/api/rea/settings', validateBody(reaSettingsSchema), async (req, res) => {
     const store = readStore();
     const { reaEnabled, reaSkillEnabled, reaPath, reaCategory } = req.body || {};
     if (reaEnabled !== undefined) store.settings.reaEnabled = Boolean(reaEnabled);
@@ -159,7 +168,7 @@ function registerIntegrationRoutes(app, deps) {
     res.json(browser);
   });
 
-  app.post('/api/rea/browser/launch', async (req, res) => {
+  app.post('/api/rea/browser/launch', validateBody(reaBrowserLaunchSchema), async (req, res) => {
     try {
       const url = String(req.body?.url || 'https://example.com').trim() || 'https://example.com';
       const browser = await reaManager.launchDebugBrowser(url);
@@ -169,7 +178,7 @@ function registerIntegrationRoutes(app, deps) {
     }
   });
 
-  app.post('/api/rea/connect', async (req, res) => {
+  app.post('/api/rea/connect', validateBody(reaConnectSchema), async (req, res) => {
     const store = readStore();
     const customPath = (req.body?.reaPath || '').trim() || store.settings.reaPath;
     try {

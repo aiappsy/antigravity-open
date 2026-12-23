@@ -68,7 +68,7 @@ class McpRegistry {
       stderr: 'pipe',
     });
     const client = new Client(
-      { name: 'antigravity-open', version: '1.0.0' },
+      { name: 'open-gravity', version: '0.2.0' },
       { capabilities: {} }
     );
     await client.connect(transport, { timeout: 60_000 });
@@ -89,10 +89,10 @@ class McpRegistry {
     this.connections.delete(id);
     try {
       await conn.client.close();
-    } catch {}
+    } catch (err) { console.warn('[server/mcpRegistry.js]', err?.message || err); }
     try {
       await conn.transport.close();
-    } catch {}
+    } catch (err) { console.warn('[server/mcpRegistry.js]', err?.message || err); }
   }
 
   async disconnectAll() {

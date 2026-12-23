@@ -30,14 +30,24 @@ export default function SettingsModal({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 bg-black/30 backdrop-blur-[2px] flex items-center justify-center p-4 z-50">
+    <div
+      className="fixed inset-0 bg-black/30 backdrop-blur-[2px] flex items-center justify-center p-4 z-50"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Settings"
+    >
       <div className="bg-white rounded-2xl border border-neutral-200 shadow-2xl w-full max-w-md overflow-hidden">
         <div className="px-5 py-4 border-b border-neutral-100 flex items-center justify-between">
           <div className="flex items-center gap-2 font-semibold text-sm">
             <KeyRound className="w-4 h-4" />
             Settings (OpenRouter &amp; OpenHands)
           </div>
-          <button onClick={onClose} className="text-neutral-400 hover:text-neutral-700">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close Settings"
+            className="text-neutral-400 hover:text-neutral-700"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>

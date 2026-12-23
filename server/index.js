@@ -3,11 +3,13 @@ const fs = require('fs');
 const path = require('path');
 const { exec } = require('child_process');
 const { ReaManager } = require('./reaManager');
+const { getSecretStorageMode } = require('./lib/secrets');
 const {
-  encryptStoreSecrets,
-  decryptStoreSecrets,
-  getSecretStorageMode,
-} = require('./lib/secrets');
+  DEFAULT_WORKSPACE,
+  CURATED_MODELS,
+  readStore,
+  writeStore,
+} = require('./lib/store');
 const {
   createCheckpoint,
   listCheckpoints,
@@ -19,16 +21,15 @@ const { registerWorkspaceRoutes } = require('./routes/workspace');
 const { registerIntegrationRoutes } = require('./routes/integrations');
 const { registerAntigravityRoutes } = require('./routes/antigravity');
 const { registerDeployRoutes } = require('./routes/deploy');
+const { registerCoreAndModelRoutes } = require('./routes/models');
+const { registerOpenHandsRoutes } = require('./routes/openhands');
 const {
   validateBody,
   chatSchema,
-  settingsSchema,
   approvalSchema,
-  checkpointRestoreSchema,
   deployGithubSchema,
   deployFirebaseSchema,
   deployVercelSchema,
-  mcpServerSchema,
 } = require('./lib/schemas');
 const { TregManager } = require('./tregManager');
 const { McpRegistry } = require('./mcpRegistry');
@@ -79,738 +80,24 @@ app.get('/api/session', (req, res) => {
 });
 app.use('/api', requireLocalAuth);
 
-// ---------- Local JSON Store ----------
-const DATA_DIR = path.join(__dirname, '..', 'data');
-const STORE_PATH = path.join(DATA_DIR, 'store.json');
-const DEFAULT_WORKSPACE = path.join(__dirname, '..', 'workspace');
+// ---------- Core Store, Settings, Models & OpenHands Routes ----------
+const SHARED_KB_DIR = path.join(__dirname, '..', 'shared-knowledge');
+if (!fs.existsSync(SHARED_KB_DIR)) fs.mkdirSync(SHARED_KB_DIR, { recursive: true });
 
-if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-if (!fs.existsSync(DEFAULT_WORKSPACE)) fs.mkdirSync(DEFAULT_WORKSPACE, { recursive: true });
-
-const DEFAULT_STORE = {
-  settings: {
-    openRouterApiKey: '',
-    openHandsUrl: 'http://localhost:3000',
-    engine: 'openrouter', // 'openhands' | 'openrouter' (OpenRouter works out of the box; OpenHands needs Docker)
-    defaultModel: 'deepseek/deepseek-chat-v3-0324',
-    approvalMode: 'ask', // 'turbo' | 'ask' (new installs start safe; users can opt into Turbo)
-    currency: 'USD', // 'USD' | 'NOK' | 'EUR'
-    maxTurnCostUsd: 0.25, // pause & ask before continuing a turn that exceeds this cap
-    workspacePath: DEFAULT_WORKSPACE,
-    nokRate: 10.8,
-  },
-  customizations: {
-    globalRules: 'Respond concisely and clearly in the same language the user writes in.',
-  },
-  projects: [
-    {
-      id: 'default-workspace',
-      name: 'workspace',
-      path: DEFAULT_WORKSPACE,
-      createdAt: Date.now(),
-    },
-  ],
-  conversations: [],
-  importedModels: [],
-  modelsUpdatedAt: null,
-  usage: {
-    totalPromptTokens: 0,
-    totalCompletionTokens: 0,
-    totalCostUsd: 0,
-    history: [],
-  },
-};
-
-function readStore() {
-  try {
-    if (!fs.existsSync(STORE_PATH)) {
-      writeStore(DEFAULT_STORE);
-      return structuredClone(DEFAULT_STORE);
-    }
-    const raw = decryptStoreSecrets(JSON.parse(fs.readFileSync(STORE_PATH, 'utf8')));
-    const mergedSettings = { ...DEFAULT_STORE.settings, ...(raw.settings || {}) };
-    if (!mergedSettings.openRouterApiKey && process.env.OPENROUTER_API_KEY) {
-      mergedSettings.openRouterApiKey = process.env.OPENROUTER_API_KEY;
-    }
-    if (process.env.OPENHANDS_URL) {
-      mergedSettings.openHandsUrl = process.env.OPENHANDS_URL;
-    }
-    return {
-      ...DEFAULT_STORE,
-      ...raw,
-      settings: mergedSettings,
-      customizations: { ...DEFAULT_STORE.customizations, ...(raw.customizations || {}) },
-      usage: { ...DEFAULT_STORE.usage, ...(raw.usage || {}) },
-    };
-  } catch (err) {
-    // Never silently discard a store we could not parse: the next writeStore()
-    // would overwrite it with defaults and wipe all conversations, usage and
-    // settings. Move it aside so it can be recovered by hand.
-    if (err instanceof SyntaxError) {
-      try {
-        const quarantined = `${STORE_PATH}.corrupt-${Date.now()}`;
-        fs.renameSync(STORE_PATH, quarantined);
-        console.error(`store.json is not valid JSON (${err.message}). Moved to ${quarantined}; starting from defaults.`);
-      } catch (moveErr) {
-        console.error('store.json is corrupt and could not be quarantined:', moveErr);
-      }
-    } else {
-      console.error('readStore failed:', err);
-    }
-    return structuredClone(DEFAULT_STORE);
-  }
-}
-
-// Synchronous on purpose: the 20+ callers read the store again right after
-// writing, so the write must be finished when this function returns. Node runs
-// this on one thread, so writes cannot interleave; write-to-temp + rename makes
-// each write atomic, so a crash can never leave a half-written store.json.
-// The file holds the OpenRouter API key in plain text, hence mode 0600
-// (no effect on Windows, where it is ignored).
-function writeStore(data) {
-  const tmpPath = `${STORE_PATH}.tmp`;
-  const persisted = encryptStoreSecrets(data);
-  fs.writeFileSync(tmpPath, JSON.stringify(persisted, null, 2), { mode: 0o600 });
-  fs.renameSync(tmpPath, STORE_PATH);
-}
-
-// ---------- Curated OpenRouter Models (offline fallback pricing $/1M tokens) ----------
-const CURATED_MODELS = [
-  {
-    id: 'deepseek/deepseek-chat-v3-0324',
-    name: 'DeepSeek V3',
-    tier: 'Budget',
-    badge: 'Lowest cost',
-    promptPer1M: 0.27,
-    completionPer1M: 1.10,
-    desc: 'Ultra-low-cost and strong for daily engineering and coding',
-  },
-  {
-    id: 'google/gemini-2.5-flash-preview',
-    name: 'Gemini 2.5 Flash',
-    tier: 'Budget',
-    badge: 'Fast',
-    promptPer1M: 0.15,
-    completionPer1M: 0.60,
-    desc: 'Very fast for everyday tasks, drafts, and summaries',
-  },
-  {
-    id: 'openai/gpt-4o-mini',
-    name: 'GPT-4o mini',
-    tier: 'Budget',
-    badge: 'Low cost',
-    promptPer1M: 0.15,
-    completionPer1M: 0.60,
-    desc: 'Affordable OpenAI model for lightweight tasks',
-  },
-  {
-    id: 'anthropic/claude-3.7-sonnet',
-    name: 'Claude 3.7 Sonnet',
-    tier: 'Recommended',
-    badge: 'Best for code',
-    promptPer1M: 3.0,
-    completionPer1M: 15.0,
-    desc: 'Top-tier model for coding, agentic tasks, and writing',
-  },
-  {
-    id: 'openai/gpt-4o',
-    name: 'GPT-4o',
-    tier: 'Recommended',
-    badge: 'All-rounder',
-    promptPer1M: 2.5,
-    completionPer1M: 10.0,
-    desc: 'Reliable all-rounder from OpenAI',
-  },
-  {
-    id: 'google/gemini-2.5-pro-preview',
-    name: 'Gemini 2.5 Pro',
-    tier: 'Recommended',
-    badge: 'Powerful',
-    promptPer1M: 1.25,
-    completionPer1M: 10.0,
-    desc: 'Strong reasoning with a large context window',
-  },
-  {
-    id: 'deepseek/deepseek-r1',
-    name: 'DeepSeek R1',
-    tier: 'Deep Reasoning',
-    badge: 'Reasoning',
-    promptPer1M: 0.55,
-    completionPer1M: 2.19,
-    desc: 'Deep step-by-step reasoning at a fraction of flagship cost',
-  },
-  {
-    id: 'anthropic/claude-opus-4',
-    name: 'Claude Opus 4',
-    tier: 'Deep Reasoning',
-    badge: 'Heavy',
-    promptPer1M: 15.0,
-    completionPer1M: 75.0,
-    desc: 'Maximum capability for the hardest architecture and debugging problems',
-  },
-];
-
-// ---------- Store Endpoints ----------
-app.get('/api/fx', async (req, res) => {
-  const fx = await getFxRates();
-  res.json(fx);
+registerCoreAndModelRoutes(app, {
+  readStore,
+  writeStore,
+  CURATED_MODELS,
+  getFxRates,
+  getCachedFxRates,
+  getSecretStorageMode,
+  estimateCostUsd,
 });
 
-app.get('/api/state', (req, res) => {
-  const store = readStore();
-  res.json({
-    ...store,
-    fx: getCachedFxRates(),
-    settings: {
-      ...store.settings,
-      hasApiKey: Boolean(store.settings.openRouterApiKey),
-      secretStorageMode: getSecretStorageMode(),
-      openRouterApiKeyMasked: store.settings.openRouterApiKey
-        ? `${store.settings.openRouterApiKey.slice(0, 8)}...${store.settings.openRouterApiKey.slice(-4)}`
-        : '',
-    },
-  });
-});
-
-app.post('/api/settings', validateBody(settingsSchema), async (req, res) => {
-  const store = readStore();
-  const incoming = req.body || {};
-  // Preserve existing key if not provided
-  if (incoming.openRouterApiKey === undefined || incoming.openRouterApiKey === '__KEEP__') {
-    delete incoming.openRouterApiKey;
-  }
-  store.settings = { ...store.settings, ...incoming };
-  writeStore(store);
-
-  // If OpenHands is reachable, sync OpenRouter LLM settings automatically
-  let openHandsSynced = false;
-  if (store.settings.openRouterApiKey && store.settings.openHandsUrl) {
-    try {
-      const ohRes = await fetch(`${store.settings.openHandsUrl.replace(/\/$/, '')}/api/settings`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          llm_model: `openrouter/${store.settings.defaultModel}`,
-          llm_api_key: store.settings.openRouterApiKey,
-          confirmation_mode: store.settings.approvalMode === 'ask',
-        }),
-        signal: AbortSignal.timeout(3000),
-      });
-      openHandsSynced = ohRes.ok;
-    } catch {
-      openHandsSynced = false;
-    }
-  }
-
-  res.json({ ok: true, openHandsSynced });
-});
-
-app.post('/api/customizations', (req, res) => {
-  const store = readStore();
-  store.customizations = { ...store.customizations, ...(req.body || {}) };
-  writeStore(store);
-  res.json({ ok: true });
-});
-
-app.post('/api/projects', (req, res) => {
-  const store = readStore();
-  const { name, path: projPath } = req.body || {};
-  if (!name || !projPath) return res.status(400).json({ error: 'Name and path required' });
-  const project = {
-    id: `proj_${Date.now()}`,
-    name,
-    path: projPath,
-    createdAt: Date.now(),
-  };
-  store.projects.unshift(project);
-  writeStore(store);
-  res.json(project);
-});
-
-app.delete('/api/conversations/:id', (req, res) => {
-  const store = readStore();
-  store.conversations = store.conversations.filter((c) => c.id !== req.params.id);
-  writeStore(store);
-  res.json({ ok: true });
-});
-
-function normalizeOpenRouterModel(m) {
-  const promptPerToken = parseFloat(m.pricing?.prompt || '0') || 0;
-  const completionPerToken = parseFloat(m.pricing?.completion || '0') || 0;
-  const promptPer1M = Number((promptPerToken * 1_000_000).toFixed(4));
-  const completionPer1M = Number((completionPerToken * 1_000_000).toFixed(4));
-  const provider = (m.id || '').split('/')[0] || 'other';
-  const curatedMatch = CURATED_MODELS.find((c) => c.id === m.id);
-
-  let tier = curatedMatch?.tier;
-  let badge = curatedMatch?.badge || provider;
-  if (!tier) {
-    if (promptPer1M === 0 && completionPer1M === 0) {
-      tier = 'Gratis';
-      badge = 'Free';
-    } else if (promptPer1M <= 0.6) {
-      tier = 'Budget';
-    } else if (promptPer1M <= 4.0) {
-      tier = 'Recommended';
-    } else {
-      tier = 'Deep Reasoning';
-    }
-  }
-
-  return {
-    id: m.id,
-    name: m.name || m.id.split('/').pop(),
-    provider,
-    tier,
-    badge,
-    promptPer1M,
-    completionPer1M,
-    contextLength: m.context_length || null,
-    desc: (m.description || '').slice(0, 140),
-  };
-}
-
-app.get('/api/models', (req, res) => {
-  const store = readStore();
-  const hasImported = Array.isArray(store.importedModels) && store.importedModels.length > 0;
-  res.json({
-    models: hasImported ? store.importedModels : CURATED_MODELS,
-    curated: CURATED_MODELS,
-    importedCount: hasImported ? store.importedModels.length : 0,
-    modelsUpdatedAt: store.modelsUpdatedAt || null,
-    deployedModel: store.settings.defaultModel,
-  });
-});
-
-app.post('/api/models/import', async (req, res) => {
-  const store = readStore();
-  const apiKey = (req.body?.openRouterApiKey || '').trim() || store.settings.openRouterApiKey;
-  if (!apiKey) {
-    return res.status(400).json({ ok: false, error: 'Legg inn OpenRouter API-nøkkel først.' });
-  }
-  try {
-    const r = await fetch('https://openrouter.ai/api/v1/models', {
-      headers: { Authorization: `Bearer ${apiKey}` },
-      signal: AbortSignal.timeout(15000),
-    });
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok || !Array.isArray(data.data)) {
-      return res.status(r.status || 502).json({
-        ok: false,
-        error: data.error?.message || `Kunne ikke hente modeller fra OpenRouter (HTTP ${r.status})`,
-      });
-    }
-
-    const imported = data.data
-      .filter((m) => m && m.id)
-      .map(normalizeOpenRouterModel)
-      .sort((a, b) => {
-        // Put curated favorites first, then sort by price/name
-        const aCur = CURATED_MODELS.findIndex((c) => c.id === a.id);
-        const bCur = CURATED_MODELS.findIndex((c) => c.id === b.id);
-        if (aCur !== -1 && bCur !== -1) return aCur - bCur;
-        if (aCur !== -1) return -1;
-        if (bCur !== -1) return 1;
-        return a.name.localeCompare(b.name);
-      });
-
-    store.importedModels = imported;
-    store.modelsUpdatedAt = Date.now();
-    writeStore(store);
-
-    res.json({
-      ok: true,
-      importedCount: imported.length,
-      modelsUpdatedAt: store.modelsUpdatedAt,
-      models: imported,
-    });
-  } catch (err) {
-    res.status(502).json({ ok: false, error: `Network error during import: ${err.message}` });
-  }
-});
-
-app.post('/api/models/test', async (req, res) => {
-  const store = readStore();
-  const modelId = req.body?.modelId || store.settings.defaultModel;
-  const apiKey = store.settings.openRouterApiKey;
-  if (!apiKey) {
-    return res.status(400).json({ ok: false, error: 'No OpenRouter API key saved.' });
-  }
-  const started = Date.now();
-  try {
-    const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-        'HTTP-Referer': 'http://localhost:5174',
-        'X-Title': 'Open Gravity',
-      },
-      body: JSON.stringify({
-        model: modelId,
-        max_tokens: 24,
-        messages: [{ role: 'user', content: 'Reply with exactly: OK' }],
-      }),
-      signal: AbortSignal.timeout(20000),
-    });
-    const data = await r.json().catch(() => ({}));
-    const latencyMs = Date.now() - started;
-    if (!r.ok) {
-      return res.status(r.status).json({
-        ok: false,
-        modelId,
-        latencyMs,
-        error: data.error?.message || `HTTP ${r.status}`,
-      });
-    }
-    const reply = data.choices?.[0]?.message?.content?.trim() || 'OK';
-    const promptTokens = data.usage?.prompt_tokens || 0;
-    const completionTokens = data.usage?.completion_tokens || 0;
-    const costUsd = estimateCostUsd(modelId, promptTokens, completionTokens);
-    res.json({
-      ok: true,
-      modelId,
-      latencyMs,
-      reply,
-      tokens: { prompt: promptTokens, completion: completionTokens },
-      costUsd,
-    });
-  } catch (err) {
-    res.status(502).json({ ok: false, modelId, error: err.message });
-  }
-});
-
-app.post('/api/models/deploy', async (req, res) => {
-  const store = readStore();
-  const modelId = req.body?.modelId;
-  if (!modelId) return res.status(400).json({ ok: false, error: 'modelId er påkrevd' });
-
-  store.settings.defaultModel = modelId;
-  writeStore(store);
-
-  let openHandsSynced = false;
-  if (store.settings.openRouterApiKey && store.settings.openHandsUrl) {
-    try {
-      const ohRes = await fetch(`${store.settings.openHandsUrl.replace(/\/$/, '')}/api/settings`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          llm_model: `openrouter/${modelId}`,
-          llm_api_key: store.settings.openRouterApiKey,
-          confirmation_mode: store.settings.approvalMode === 'ask',
-        }),
-        signal: AbortSignal.timeout(3000),
-      });
-      openHandsSynced = ohRes.ok;
-    } catch {
-      openHandsSynced = false;
-    }
-  }
-
-  res.json({ ok: true, deployedModel: modelId, openHandsSynced });
-});
-
-// ---------- Smart Model Advisor (Recommends from saved OpenRouter models) ----------
-app.post('/api/models/recommend', async (req, res) => {
-  const store = readStore();
-  const catalog =
-    Array.isArray(store.importedModels) && store.importedModels.length > 0
-      ? store.importedModels
-      : CURATED_MODELS;
-
-  const taskText = String(req.body?.task || '').trim();
-  const preset = String(req.body?.preset || '').trim().toLowerCase();
-  const q = `${preset} ${taskText}`.toLowerCase();
-
-  const pick = (patterns, fallbackIdx = 0) => {
-    for (const pat of patterns) {
-      const found = catalog.find((m) => m.id.toLowerCase().includes(pat));
-      if (found) return found;
-    }
-    return catalog[fallbackIdx] || CURATED_MODELS[0];
-  };
-
-  let recs = [];
-  let summary = '';
-
-  if (q.includes('gratis') || q.includes('free') || q.includes('sparing')) {
-    const freeModels = catalog.filter((m) => m.promptPer1M === 0 && m.completionPer1M === 0);
-    const f1 = freeModels.find((m) => m.id.includes('deepseek') || m.id.includes('gemini')) || freeModels[0] || pick(['deepseek-chat']);
-    const f2 = freeModels.find((m) => m.id !== f1.id && (m.id.includes('llama') || m.id.includes('qwen'))) || freeModels[1] || pick(['gpt-4o-mini']);
-    const cheap = pick(['deepseek/deepseek-chat-v3', 'google/gemini-2.5-flash', 'openai/gpt-4o-mini']);
-    summary = 'For maximum savings, use free OpenRouter endpoints or ultra-low-cost fast models.';
-    recs = [
-      { role: 'Free #1', ...f1, reason: '$0 on OpenRouter — great for testing, drafts, and simple questions.' },
-      { role: 'Free #2', ...f2, reason: 'Solid free backup when the primary free model is rate-limited.' },
-      { role: 'Lowest cost with high reliability', ...cheap, reason: 'Very low cost per million tokens without free-tier rate limits.' },
-    ];
-  } else if (q.includes('kode') || q.includes('code') || q.includes('app') || q.includes('debug') || q.includes('react') || q.includes('python') || q.includes('utvikling')) {
-    const budget = pick(['deepseek/deepseek-chat-v3', 'qwen/qwen-2.5-coder', 'google/gemini-2.5-flash']);
-    const balanced = pick(['anthropic/claude-sonnet-4', 'anthropic/claude-3.7-sonnet', 'openai/gpt-4o']);
-    const heavy = pick(['deepseek/deepseek-r1', 'anthropic/claude-opus-4', 'openai/o3']);
-    summary = 'For coding and app development, use DeepSeek V3 for everyday implementation and switch to Claude Sonnet for complex architecture.';
-    recs = [
-      { role: 'Best budget', ...budget, reason: 'Strong coding and tool-calling at a fraction of flagship pricing.' },
-      { role: 'Best balance (Recommended)', ...balanced, reason: 'Leading quality for clean code, refactoring, and fewer mistakes.' },
-      { role: 'Deep debugging', ...heavy, reason: 'Steps through hard bugs and architecture trade-offs methodically.' },
-    ];
-  } else if (q.includes('dokument') || q.includes('pdf') || q.includes('oppsummer') || q.includes('lang') || q.includes('analyse') || q.includes('document') || q.includes('summary')) {
-    const budget = pick(['google/gemini-2.5-flash', 'google/gemini-2.0-flash', 'deepseek/deepseek-chat-v3']);
-    const balanced = pick(['google/gemini-2.5-pro', 'anthropic/claude-3.7-sonnet', 'openai/gpt-4o']);
-    const heavy = pick(['deepseek/deepseek-r1', 'anthropic/claude-opus-4']);
-    summary = 'For large documents and summarization, Gemini models excel thanks to huge context windows and low cost.';
-    recs = [
-      { role: 'Best budget', ...budget, reason: 'Massive context window (up to 1M tokens) at very low cost.' },
-      { role: 'Best balance', ...balanced, reason: 'Sharp document analysis, tables, and accurate summaries.' },
-      { role: 'Deep analysis', ...heavy, reason: 'Best when cross-checking complex data requires deep reasoning.' },
-    ];
-  } else if (q.includes('skriv') || q.includes('markedsfør') || q.includes('salg') || q.includes('epost') || q.includes('e-post') || q.includes('tekst') || q.includes('write') || q.includes('copy') || q.includes('email')) {
-    const budget = pick(['google/gemini-2.5-flash', 'openai/gpt-4o-mini', 'deepseek/deepseek-chat-v3']);
-    const balanced = pick(['anthropic/claude-sonnet-4', 'anthropic/claude-3.7-sonnet', 'openai/gpt-4o']);
-    const heavy = pick(['anthropic/claude-opus-4', 'openai/gpt-4o']);
-    summary = 'For natural prose, emails, and marketing copy, Claude delivers the most human tone while Flash/mini handle quick drafts cheaply.';
-    recs = [
-      { role: 'Fast & cheap', ...budget, reason: 'Great for daily emails, translations, and quick drafts.' },
-      { role: 'Best writing (Recommended)', ...balanced, reason: 'Natural, persuasive tone without sounding robotic.' },
-      { role: 'Premium copywriting', ...heavy, reason: 'Use for high-stakes landing pages, strategy, or pitches.' },
-    ];
-  } else {
-    // General daily tasks / custom project
-    const budget = pick(['deepseek/deepseek-chat-v3', 'google/gemini-2.5-flash', 'openai/gpt-4o-mini']);
-    const balanced = pick(['anthropic/claude-3.7-sonnet', 'openai/gpt-4o', 'google/gemini-2.5-pro']);
-    const heavy = pick(['deepseek/deepseek-r1', 'anthropic/claude-opus-4']);
-    summary = 'For mixed daily work, this combination keeps routine costs minimal while keeping flagship quality one click away.';
-    recs = [
-      { role: 'Everyday model (Budget)', ...budget, reason: 'Very low cost per message — ideal as your default model.' },
-      { role: 'All-rounder (Recommended)', ...balanced, reason: 'High accuracy across writing, planning, and coding.' },
-      { role: 'Deep reasoning', ...heavy, reason: 'Use when a task requires step-by-step reasoning or tough decisions.' },
-    ];
-  }
-
-  // Optional tailored 2-sentence project advice using cheap DeepSeek V3 if custom task was written
-  let customAdvice = '';
-  if (taskText && store.settings.openRouterApiKey) {
-    try {
-      const advisorModel = pick(['deepseek/deepseek-chat-v3', 'google/gemini-2.5-flash', 'openai/gpt-4o-mini']).id;
-      const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${store.settings.openRouterApiKey}`,
-          'Content-Type': 'application/json',
-          'HTTP-Referer': 'http://localhost:5174',
-          'X-Title': 'Open Gravity',
-        },
-        body: JSON.stringify({
-          model: advisorModel,
-          max_tokens: 160,
-          messages: [
-            {
-              role: 'system',
-              content:
-                'You are a concise AI model advisor. Give practical advice in 2-3 short sentences on how to combine the suggested models for the user task to get the best quality at the lowest cost.',
-            },
-            {
-              role: 'user',
-              content: `Task/project: "${taskText}". Suggested models: ${recs
-                .map((x) => `${x.role}: ${x.id} ($${x.promptPer1M}/$${x.completionPer1M})`)
-                .join(', ')}.`,
-            },
-          ],
-        }),
-        signal: AbortSignal.timeout(10000),
-      });
-      const data = await r.json().catch(() => ({}));
-      if (r.ok && data.choices?.[0]?.message?.content) {
-        customAdvice = data.choices[0].message.content.trim();
-      }
-    } catch {
-      customAdvice = '';
-    }
-  }
-
-  res.json({
-    ok: true,
-    summary: customAdvice || summary,
-    recommendations: recs.map((r) => ({
-      role: r.role,
-      modelId: r.id,
-      name: r.name,
-      promptPer1M: r.promptPer1M,
-      completionPer1M: r.completionPer1M,
-      contextLength: r.contextLength || null,
-      reason: r.reason,
-    })),
-  });
-});
-
-// ---------- OpenHands Health & Bridge ----------
-app.get('/api/openhands/health', async (req, res) => {
-  const store = readStore();
-  const baseUrl = (store.settings.openHandsUrl || 'http://localhost:3000').replace(/\/$/, '');
-  try {
-    const r = await fetch(`${baseUrl}/api/options/config`, { signal: AbortSignal.timeout(2500) });
-    if (r.ok) {
-      const data = await r.json().catch(() => ({}));
-      return res.json({ online: true, url: baseUrl, config: data });
-    }
-    // Fallback check on root
-    const root = await fetch(baseUrl, { signal: AbortSignal.timeout(2500) });
-    return res.json({ online: root.ok, url: baseUrl });
-  } catch (err) {
-    return res.json({ online: false, url: baseUrl, error: err.message });
-  }
-});
-
-// Start a new OpenHands conversation
-app.post('/api/openhands/conversations', async (req, res) => {
-  const store = readStore();
-  const baseUrl = (store.settings.openHandsUrl || 'http://localhost:3000').replace(/\/$/, '');
-  const { initialMessage, model, projectId } = req.body || {};
-
-  try {
-    // Ensure OpenHands has current model & API key
-    if (store.settings.openRouterApiKey) {
-      await fetch(`${baseUrl}/api/settings`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          llm_model: `openrouter/${model || store.settings.defaultModel}`,
-          llm_api_key: store.settings.openRouterApiKey,
-          confirmation_mode: store.settings.approvalMode === 'ask',
-        }),
-        signal: AbortSignal.timeout(4000),
-      }).catch(() => {});
-    }
-
-    const r = await fetch(`${baseUrl}/api/conversations`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        initial_user_msg: initialMessage || '',
-      }),
-      signal: AbortSignal.timeout(15000),
-    });
-
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok) {
-      return res.status(r.status).json({ error: data.detail || data.message || 'OpenHands failed to start conversation' });
-    }
-
-    // Persist a local conversation that remembers the OpenHands session id.
-    // Without this, every message (including follow-ups) started a brand new
-    // OpenHands session and nothing survived a page reload.
-    const ohId = data.conversation_id || data.id;
-    let localConversationId = null;
-    if (ohId) {
-      const fresh = readStore();
-      const project = fresh.projects.find((p) => p.id === projectId) || fresh.projects[0];
-      const now = Date.now();
-      const conv = {
-        id: `conv_${now}`,
-        projectId: project?.id || 'default-workspace',
-        title: (initialMessage || 'New conversation').slice(0, 48),
-        model: model || fresh.settings.defaultModel,
-        engine: 'openhands',
-        openHandsId: String(ohId),
-        messages: [{ id: `msg_${now}`, role: 'user', content: initialMessage || '', timestamp: now }],
-        costUsd: 0,
-        updatedAt: now,
-      };
-      fresh.conversations.unshift(conv);
-      writeStore(fresh);
-      localConversationId = conv.id;
-    }
-    res.json({ ...data, localConversationId });
-  } catch (err) {
-    res.status(503).json({ error: `Kunne ikke koble til OpenHands (${baseUrl}): ${err.message}` });
-  }
-});
-
-// Fetch OpenHands events for a conversation
-app.get('/api/openhands/conversations/:ohId/events', async (req, res) => {
-  const store = readStore();
-  const baseUrl = (store.settings.openHandsUrl || 'http://localhost:3000').replace(/\/$/, '');
-  const { ohId } = req.params;
-
-  try {
-    // Try both v1 and standard OpenHands event endpoints
-    let r = await fetch(`${baseUrl}/api/conversations/${ohId}/events`, { signal: AbortSignal.timeout(5000) });
-    if (!r.ok) {
-      r = await fetch(`${baseUrl}/api/v1/conversation/${ohId}/events/search`, { signal: AbortSignal.timeout(5000) });
-    }
-    const data = await r.json().catch(() => ({ events: [] }));
-    res.json(data);
-  } catch (err) {
-    res.status(503).json({ error: err.message, events: [] });
-  }
-});
-
-// Send follow-up message or confirmation to OpenHands
-app.post('/api/openhands/conversations/:ohId/message', async (req, res) => {
-  const store = readStore();
-  const baseUrl = (store.settings.openHandsUrl || 'http://localhost:3000').replace(/\/$/, '');
-  const { ohId } = req.params;
-  const { message } = req.body || {};
-
-  try {
-    const r = await fetch(`${baseUrl}/api/conversations/${ohId}/message`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message }),
-      signal: AbortSignal.timeout(10000),
-    });
-    const data = await r.json().catch(() => ({}));
-    if (r.ok && typeof message === 'string') {
-      const fresh = readStore();
-      const conv = fresh.conversations.find((c) => c.openHandsId === ohId);
-      if (conv) {
-        const now = Date.now();
-        conv.messages.push({ id: `msg_${now}`, role: 'user', content: message, timestamp: now });
-        conv.updatedAt = now;
-        writeStore(fresh);
-      }
-    }
-    res.status(r.status).json(data);
-  } catch (err) {
-    res.status(503).json({ error: err.message });
-  }
-});
-
-// Store the agent's final reply for an OpenHands turn on the local conversation.
-app.post('/api/openhands/conversations/:ohId/commit', (req, res) => {
-  const { ohId } = req.params;
-  const { content, tools, model } = req.body || {};
-  const store = readStore();
-  const conv = store.conversations.find((c) => c.openHandsId === ohId);
-  if (!conv) {
-    return res.status(404).json({ error: 'Fant ingen lokal samtale for denne OpenHands-økten.' });
-  }
-  const now = Date.now();
-  conv.messages.push({
-    id: `msg_${now}_a`,
-    role: 'assistant',
-    content: typeof content === 'string' ? content.slice(0, 200000) : '',
-    tools: Array.isArray(tools) ? tools.slice(0, 200) : [],
-    model: typeof model === 'string' ? model : `openhands/${conv.model}`,
-    timestamp: now,
-  });
-  conv.updatedAt = now;
-  writeStore(store);
-
-  // Keep the Antigravity-readable Markdown snapshot in sync, as /api/chat does.
-  try {
-    const md = [
-      `# ${conv.title}`,
-      `- **ID:** ${conv.id}`,
-      `- **Model:** ${conv.model}`,
-      `- **Updated:** ${new Date(conv.updatedAt).toISOString()}`,
-      '',
-      ...conv.messages.map((m) => `### ${m.role === 'user' ? 'User' : 'Assistant'}\n\n${m.content}\n`),
-    ].join('\n');
-    fs.writeFileSync(path.join(SHARED_KB_DIR, `${conv.id}.md`), md, 'utf8');
-  } catch {}
-
-  res.json({ ok: true });
+registerOpenHandsRoutes(app, {
+  readStore,
+  writeStore,
+  SHARED_KB_DIR,
 });
 
 // ---------- Local Workspace Tools (for Direct OpenRouter Agent Mode) ----------
@@ -1134,7 +421,7 @@ async function executeLocalTool(name, args, workspaceRoot) {
                 if (hits.length >= 60) return;
               }
             }
-          } catch {}
+          } catch (err) { console.warn('[server/index.js]', err?.message || err); }
         }
       }
     };
@@ -1802,7 +1089,7 @@ function autoDetectReaTarget(text = '') {
                 totalPrompt += json.usage.prompt_tokens || 0;
                 totalCompletion += json.usage.completion_tokens || 0;
               }
-            } catch {}
+            } catch (err) { console.warn('[server/index.js]', err?.message || err); }
           }
         }
       }
@@ -1863,7 +1150,7 @@ function autoDetectReaTarget(text = '') {
           ...targetConv.messages.map((m) => `### ${m.role === 'user' ? 'User' : 'Assistant'}\n\n${m.content}\n`),
         ].join('\n');
         fs.writeFileSync(path.join(SHARED_KB_DIR, `${targetConv.id}.md`), md, 'utf8');
-      } catch {}
+      } catch (err) { console.warn('[server/index.js]', err?.message || err); }
     }
 
     sendEvent('done', {
@@ -1883,53 +1170,19 @@ function autoDetectReaTarget(text = '') {
   }
 });
 
-// ---------- Test OpenRouter API Key ----------
-app.post('/api/test-key', async (req, res) => {
-  const store = readStore();
-  const candidateKey = (req.body?.openRouterApiKey || '').trim() || store.settings.openRouterApiKey;
-  if (!candidateKey) {
-    return res.status(400).json({ ok: false, error: 'Ingen OpenRouter API-nøkkel er lagt inn.' });
-  }
-  try {
-    const r = await fetch('https://openrouter.ai/api/v1/auth/key', {
-      headers: { Authorization: `Bearer ${candidateKey}` },
-      signal: AbortSignal.timeout(8000),
-    });
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok) {
-      return res.status(r.status).json({
-        ok: false,
-        error: data.error?.message || `Invalid key (HTTP ${r.status})`,
-      });
-    }
-    const info = data.data || {};
-    res.json({
-      ok: true,
-      label: info.label || 'OpenRouter Key',
-      usageUsd: info.usage ?? null,
-      limitUsd: info.limit ?? null,
-      isFreeTier: Boolean(info.is_free_tier),
-    });
-  } catch (err) {
-    res.status(502).json({ ok: false, error: `Network error reaching OpenRouter: ${err.message}` });
-  }
-});
-
 // ---------- Antigravity Shared Bridge (Projects, Conversations & Global Rules) ----------
 const os = require('os');
 const AGY_ROOT = path.join(os.homedir(), '.gemini', 'antigravity');
 const AGY_SCRATCH = path.join(AGY_ROOT, 'scratch');
 const AGY_BRAIN = path.join(AGY_ROOT, 'brain');
 const AGY_GLOBAL_RULES = path.join(os.homedir(), '.gemini', 'GEMINI.md');
-const SHARED_KB_DIR = path.join(__dirname, '..', 'shared-knowledge');
-if (!fs.existsSync(SHARED_KB_DIR)) fs.mkdirSync(SHARED_KB_DIR, { recursive: true });
 
 function readAntigravityGlobalRules() {
   try {
     if (fs.existsSync(AGY_GLOBAL_RULES)) {
       return fs.readFileSync(AGY_GLOBAL_RULES, 'utf8');
     }
-  } catch {}
+  } catch (err) { console.warn('[server/index.js]', err?.message || err); }
   return '';
 }
 
@@ -1953,7 +1206,7 @@ function parseTranscriptPreview(convDir) {
         } else if (obj.type === 'PLANNER_RESPONSE') {
           messageCount++;
         }
-      } catch {}
+      } catch (err) { console.warn('[server/index.js]', err?.message || err); }
     }
     const artifacts = fs
       .readdirSync(convDir)
@@ -2002,7 +1255,7 @@ function parseFullTranscript(convDir) {
           });
         }
       }
-    } catch {}
+    } catch (err) { console.warn('[server/index.js]', err?.message || err); }
   }
   return messages.slice(-60);
 }
@@ -2028,8 +1281,6 @@ registerIntegrationRoutes(app, {
   reaManager,
   selectStrategyForTask,
   selectModelForTask,
-  validateBody,
-  mcpServerSchema,
 });
 
 process.on('exit', () => {
@@ -2103,7 +1354,7 @@ function collectFilesRecursive(root, dir, depth = 0, out = []) {
       let size = 0;
       try {
         size = fs.statSync(full).size;
-      } catch {}
+      } catch (err) { console.warn('[server/index.js]', err?.message || err); }
       out.push({ path: rel, name: e.name, type: 'file', size, depth });
     }
   }
@@ -2118,8 +1369,6 @@ registerWorkspaceRoutes(app, {
   collectFilesRecursive,
   listCheckpoints,
   restoreCheckpoint,
-  validateBody,
-  checkpointRestoreSchema,
 });
 
 // ---------- Deploy Center (GitHub + Firebase Hosting via local authenticated CLIs) ----------
@@ -2194,7 +1443,7 @@ function startServer(port = PORT) {
             .then((st) => console.log(`REA auto-connected (${st.activeToolCount} active tools)`))
             .catch((err) => console.warn(`REA auto-connect skipped: ${err.message}`));
         }
-      } catch {}
+      } catch (err) { console.warn('[server/index.js]', err?.message || err); }
       resolve(srv);
     });
   });

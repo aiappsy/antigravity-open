@@ -94,7 +94,7 @@ class ReaManager {
           method: 'PUT',
           signal: AbortSignal.timeout(2500),
         });
-      } catch {}
+      } catch (err) { console.warn('[server/reaManager.js]', err?.message || err); }
       return await this.checkDebugBrowser();
     }
 
@@ -103,7 +103,7 @@ class ReaManager {
       throw new Error('Could not find Chrome or Edge on this computer.');
     }
 
-    const profileDir = path.join(os.tmpdir(), 'antigravity-open-rea-cdp');
+    const profileDir = path.join(os.tmpdir(), 'open-gravity-rea-cdp');
     fs.mkdirSync(profileDir, { recursive: true });
 
     const args = [
@@ -154,7 +154,7 @@ class ReaManager {
         const raw = fs.readFileSync(info.skillPath, 'utf8');
         const stripped = raw.replace(/^---[\s\S]*?---\s*/, '').trim();
         return `\n\n--- REA (Reverse Engineer Anything | Active filter: ${category}) ---${cdpHint}\n${stripped.slice(0, MAX_SKILL_CHARS)}`;
-      } catch {}
+      } catch (err) { console.warn('[server/reaManager.js]', err?.message || err); }
     }
     return `\n\n--- REA (Reverse Engineer Anything | Active filter: ${category}) ---${cdpHint}\nYou have access to REA tools (prefixed with "${REA_TOOL_PREFIX}"). Ground every claim in concrete evidence returned by REA tools.`;
   }
@@ -236,7 +236,7 @@ class ReaManager {
       }
 
       const client = new Client(
-        { name: 'antigravity-open', version: '1.0.0' },
+        { name: 'open-gravity', version: '0.2.0' },
         { capabilities: {} }
       );
 
@@ -273,10 +273,10 @@ class ReaManager {
     this.mode = null;
     try {
       if (oldClient) await oldClient.close();
-    } catch {}
+    } catch (err) { console.warn('[server/reaManager.js]', err?.message || err); }
     try {
       if (oldTransport) await oldTransport.close();
-    } catch {}
+    } catch (err) { console.warn('[server/reaManager.js]', err?.message || err); }
   }
 
   getOpenAiToolDefinitions(category = 'web') {
@@ -331,7 +331,7 @@ class ReaManager {
     if (evidenceDir) {
       try {
         fs.mkdirSync(evidenceDir, { recursive: true });
-      } catch {}
+      } catch (err) { console.warn('[server/reaManager.js]', err?.message || err); }
     }
     const stamp = Date.now();
     const savedPaths = [];
@@ -390,7 +390,7 @@ class ReaManager {
         fs.writeFileSync(path.join(evidenceDir, fname), combined, 'utf8');
         fullEvidenceRel = `rea-evidence/${fname}`;
         savedPaths.push(fullEvidenceRel);
-      } catch {}
+      } catch (err) { console.warn('[server/reaManager.js]', err?.message || err); }
     }
 
     const header = savedPaths.length

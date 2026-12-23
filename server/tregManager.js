@@ -138,7 +138,7 @@ class TregManager {
         this.cachedSkillAt = Date.now();
         return this.cachedSkill;
       }
-    } catch {}
+    } catch (err) { console.warn('[server/tregManager.js]', err?.message || err); }
     return `\n\n--- Treg Tool Catalog (${baseUrl}) ---\nWhen a task needs live structured data (leads, people, companies, local businesses, SEO/backlinks, social posts, scraping, ads) or AI media generation, use treg__catalog_search first, inspect the price and schema with treg__catalog_get, then call it with treg__call.`;
   }
 
@@ -225,7 +225,7 @@ class TregManager {
           if (r.status === 401 || r.status === 403) {
             return { ok: false, error: `Invalid or unauthorized Treg token (HTTP ${r.status}).` };
           }
-        } catch {}
+        } catch (err) { console.warn('[server/tregManager.js]', err?.message || err); }
       }
       return { ok: false, error: mcpErr.message || 'Could not reach Treg server.' };
     }
@@ -279,7 +279,7 @@ class TregManager {
         fs.writeFileSync(path.join(dir, fname), output, 'utf8');
         const preview = output.length > 10000 ? `${output.slice(0, 10000)}\n...[truncated; full output saved to treg-results/${fname}]` : output;
         return `[Full Treg output saved to treg-results/${fname}]\n${preview}`;
-      } catch {}
+      } catch (err) { console.warn('[server/tregManager.js]', err?.message || err); }
     }
 
     return output.length > 10000 ? `${output.slice(0, 10000)}\n...[truncated]` : output;

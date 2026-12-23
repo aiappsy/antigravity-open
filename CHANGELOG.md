@@ -4,6 +4,16 @@ All notable changes to **Open Gravity** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (`0.x` while interfaces evolve).
 
+## [Unreleased]
+
+### Architecture, Validation & Accessibility
+- Extracted `server/lib/store.js`, `server/routes/models.js`, and `server/routes/openhands.js` out of `server/index.js` (reducing `server/index.js` from 2,782 to ~1,465 lines).
+- Extracted `AntigravitySyncModal`, `AdvisorModal`, `CustomizationsModal`, and `AddProjectModal` out of `client/src/App.jsx` (reducing `App.jsx` from 2,281 to ~1,866 lines).
+- Expanded Zod request-body validation (`server/lib/schemas.js`) across all remaining mutating POST routes.
+- Replaced 24 silent empty `catch {}` blocks across `server/` with structured warnings.
+- Renamed remaining `antigravity-open` MCP client & CDP profile identifiers to `open-gravity`.
+- Added `role="dialog"`, `aria-modal="true"`, and `aria-label` across all application modals.
+
 ## [0.2.0] - 2026-12-23
 
 ### Security & Safety

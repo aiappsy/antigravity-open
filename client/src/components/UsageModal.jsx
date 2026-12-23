@@ -6,7 +6,7 @@ export default function UsageModal({ open, onClose, appState, formatCost, nokRat
   const currency = appState?.settings?.currency || 'USD';
 
   return (
-    <div className="fixed inset-0 bg-black/30 backdrop-blur-[2px] flex items-center justify-center p-4 z-50">
+    <div role="dialog" aria-modal="true" aria-label="Usage and Cost History" className="fixed inset-0 bg-black/30 backdrop-blur-[2px] flex items-center justify-center p-4 z-50">
       <div className="bg-white rounded-2xl border border-neutral-200 shadow-2xl w-full max-w-md overflow-hidden">
         <div className="px-5 py-4 border-b border-neutral-100 flex items-center justify-between">
           <div className="flex items-center gap-2 font-semibold text-sm">

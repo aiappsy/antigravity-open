@@ -10,6 +10,10 @@ import TregModal from './components/TregModal.jsx';
 import ApprovalCard from './components/ApprovalCard.jsx';
 import SettingsModal from './components/SettingsModal.jsx';
 import UsageModal from './components/UsageModal.jsx';
+import AntigravitySyncModal from './components/AntigravitySyncModal.jsx';
+import AdvisorModal from './components/AdvisorModal.jsx';
+import CustomizationsModal from './components/CustomizationsModal.jsx';
+import AddProjectModal from './components/AddProjectModal.jsx';
 import {
   Plus,
   SearchCode,
@@ -31,7 +35,6 @@ import {
   Sparkles,
   Activity,
   X,
-  KeyRound,
   Cpu,
   RefreshCw,
   AlertCircle,
@@ -54,9 +57,6 @@ function formatCost(usd, currency = 'USD', nokRate = 10.8, eurRate = 0.92) {
   return `$${val < 0.01 ? val.toFixed(4) : val.toFixed(2)}`;
 }
 
-function formatNok(usd, rate = 10.8) {
-  return formatCost(usd, 'USD', rate);
-}
 
 function timeAgo(ts) {
   if (!ts) return '';
@@ -1753,392 +1753,46 @@ export default function App() {
         onRefreshState={loadState}
       />
 
-      {/* ---------- ANTIGRAVITY SYNC MODAL ---------- */}
-      {syncOpen && (
-        <div className="fixed inset-0 bg-black/30 backdrop-blur-[2px] flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-2xl border border-neutral-200 shadow-2xl w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden">
-            <div className="px-5 py-4 border-b border-neutral-100 flex items-center justify-between shrink-0">
-              <div className="flex items-center gap-2 font-semibold text-sm">
-                <RefreshCw className="w-4 h-4 text-emerald-600" />
-                Antigravity Sync — Delt kunnskap, prosjekter & samtaler
-              </div>
-              <button onClick={() => setSyncOpen(false)} className="text-neutral-400 hover:text-neutral-700">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      <AntigravitySyncModal
+        open={syncOpen}
+        onClose={() => setSyncOpen(false)}
+        syncTab={syncTab}
+        setSyncTab={setSyncTab}
+        syncData={syncData}
+        syncNotice={syncNotice}
+        syncLoading={syncLoading}
+        syncSearch={syncSearch}
+        setSyncSearch={setSyncSearch}
+        appState={appState}
+        timeAgo={timeAgo}
+        onImportConversation={handleImportAgyConv}
+        onAttachProject={handleAttachAgyProject}
+        onSyncRules={handleSyncAgyRules}
+      />
 
-            <div className="px-5 pt-3 border-b border-neutral-100 flex items-center gap-2 text-xs shrink-0">
-              {[
-                { id: 'conversations', label: `Samtaler (${syncData?.conversationsCount || 0})` },
-                { id: 'projects', label: `Prosjekter (${syncData?.projectsCount || 0})` },
-                { id: 'rules', label: 'Delt kunnskap & regler' },
-              ].map((t) => (
-                <button
-                  key={t.id}
-                  onClick={() => setSyncTab(t.id)}
-                  className={`px-3 py-2 border-b-2 font-medium transition ${
-                    syncTab === t.id
-                      ? 'border-neutral-900 text-neutral-900'
-                      : 'border-transparent text-neutral-500 hover:text-neutral-800'
-                  }`}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="p-5 overflow-y-auto space-y-3 text-xs flex-1">
-              {syncNotice && (
-                <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">
-                  {syncNotice}
-                </div>
-              )}
-
-              {syncLoading ? (
-                <div className="py-10 flex items-center justify-center gap-2 text-neutral-400">
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  Leser lokale Antigravity-prosjekter og samtaler...
-                </div>
-              ) : (
-                <>
-                  {(syncTab === 'conversations' || syncTab === 'projects') && (
-                    <input
-                      type="text"
-                      value={syncSearch}
-                      onChange={(e) => setSyncSearch(e.target.value)}
-                      placeholder={
-                        syncTab === 'conversations'
-                          ? 'Søk i dine Antigravity-samtaler...'
-                          : 'Søk i dine Antigravity-prosjekter...'
-                      }
-                      className="w-full px-3 py-2 rounded-xl border border-neutral-200 focus:outline-none focus:border-neutral-400"
-                    />
-                  )}
-
-                  {syncTab === 'conversations' && (
-                    <div className="space-y-1.5">
-                      {(syncData?.conversations || [])
-                        .filter((c) => !syncSearch.trim() || c.title.toLowerCase().includes(syncSearch.toLowerCase()))
-                        .map((c) => (
-                          <div
-                            key={c.id}
-                            className="p-3 rounded-xl border border-neutral-200 hover:bg-neutral-50 flex items-center justify-between gap-3"
-                          >
-                            <div className="min-w-0">
-                              <div className="font-medium text-neutral-900 truncate">{c.title}</div>
-                              <div className="text-[10px] text-neutral-400 mt-0.5">
-                                {c.messageCount} meldinger · {timeAgo(c.updatedAt)}
-                                {c.artifacts?.length ? ` · ${c.artifacts.length} artifacts` : ''}
-                              </div>
-                            </div>
-                            <button
-                              onClick={() => handleImportAgyConv(c.id)}
-                              className="px-3 py-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 text-white font-medium shrink-0"
-                            >
-                              Åpne & fortsett
-                            </button>
-                          </div>
-                        ))}
-                    </div>
-                  )}
-
-                  {syncTab === 'projects' && (
-                    <div className="space-y-1.5">
-                      {(syncData?.projects || [])
-                        .filter((p) => !syncSearch.trim() || p.name.toLowerCase().includes(syncSearch.toLowerCase()))
-                        .slice(0, 80)
-                        .map((p) => {
-                          const attached = (appState?.projects || []).some(
-                            (x) => x.path?.toLowerCase() === p.path.toLowerCase()
-                          );
-                          return (
-                            <div
-                              key={p.path}
-                              className="p-3 rounded-xl border border-neutral-200 hover:bg-neutral-50 flex items-center justify-between gap-3"
-                            >
-                              <div className="min-w-0">
-                                <div className="font-medium text-neutral-900 truncate flex items-center gap-1.5">
-                                  <Folder className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
-                                  {p.name}
-                                </div>
-                                <div className="text-[10px] text-neutral-400 truncate mt-0.5 font-mono">
-                                  {p.path}
-                                </div>
-                              </div>
-                              <button
-                                onClick={() => handleAttachAgyProject(p)}
-                                className={`px-3 py-1.5 rounded-lg font-medium shrink-0 ${
-                                  attached
-                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                    : 'bg-neutral-900 hover:bg-neutral-800 text-white'
-                                }`}
-                              >
-                                {attached ? 'Tilkoblet ✓' : 'Koble til'}
-                              </button>
-                            </div>
-                          );
-                        })}
-                    </div>
-                  )}
-
-                  {syncTab === 'rules' && (
-                    <div className="space-y-3">
-                      <div className="p-3.5 rounded-xl bg-neutral-50 border border-neutral-200 space-y-2">
-                        <div className="font-semibold text-neutral-900">
-                          1. Global rules (Antigravity → Open Gravity)
-                        </div>
-                        <p className="text-neutral-600">
-                          Syncs your global rules from Antigravity (<code>~/.gemini/GEMINI.md</code>) straight into Customizations here so OpenRouter models follow the same guidelines.
-                        </p>
-                        <button
-                          onClick={handleSyncAgyRules}
-                          className="px-3.5 py-2 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-white font-medium"
-                        >
-                          Sync global rules now
-                        </button>
-                      </div>
-
-                      <div className="p-3.5 rounded-xl bg-neutral-50 border border-neutral-200 space-y-1.5">
-                        <div className="font-semibold text-neutral-900">
-                          2. Two-way knowledge sharing (Open Gravity → Antigravity)
-                        </div>
-                        <p className="text-neutral-600">
-                          All conversations in Open Gravity are automatically exported as clean Markdown files here so Antigravity can read them anytime:
-                        </p>
-                        <div className="font-mono text-[11px] bg-white border border-neutral-200 rounded-lg px-2.5 py-1.5 text-neutral-700 break-all">
-                          {syncData?.sharedKnowledgeDir}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ---------- MODEL ADVISOR MODAL ---------- */}
-      {advisorOpen && (
-        <div className="fixed inset-0 bg-black/30 backdrop-blur-[2px] flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-2xl border border-neutral-200 shadow-2xl w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden">
-            <div className="px-5 py-4 border-b border-neutral-100 flex items-center justify-between shrink-0">
-              <div className="flex items-center gap-2 font-semibold text-sm">
-                <Sparkles className="w-4 h-4 text-blue-600" />
-                App Architect &amp; Model Advisor (AI vs REA vs Treg)
-              </div>
-              <button onClick={() => setAdvisorOpen(false)} className="text-neutral-400 hover:text-neutral-700">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-5 overflow-y-auto space-y-4 text-xs">
-              {/* Smart Build Strategy Check */}
-              <div className="p-3.5 rounded-xl bg-neutral-50 border border-neutral-200 space-y-2.5">
-                <div className="font-semibold text-neutral-900">
-                  Should I use an AI Model, REA, or Treg Tools?
-                </div>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={advisorTask}
-                    onChange={(e) => setAdvisorTask(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') handleCheckStrategy(advisorTask);
-                    }}
-                    placeholder="e.g. Build a dashboard like https://example.com that finds local Oslo leads..."
-                    className="flex-1 px-3 py-2 rounded-xl border border-neutral-200 bg-white focus:outline-none focus:border-neutral-400"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => handleCheckStrategy(advisorTask)}
-                    disabled={strategyLoading}
-                    className="px-3.5 py-2 rounded-xl bg-neutral-900 hover:bg-neutral-800 disabled:opacity-50 text-white font-medium shrink-0"
-                  >
-                    {strategyLoading ? 'Checking...' : 'Check Strategy'}
-                  </button>
-                </div>
-
-                {strategyResult?.strategy && (
-                  <div className="p-3 rounded-xl bg-white border border-neutral-200 space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                        Recommended: {strategyResult.strategy.label}
-                      </span>
-                      <span className="text-[11px] font-mono text-emerald-700">
-                        Model: {strategyResult.recommendedModel}
-                      </span>
-                    </div>
-                    <div className="text-neutral-700">{strategyResult.strategy.reason}</div>
-                    <ol className="list-decimal list-inside space-y-1 text-[11px] text-neutral-600">
-                      {(strategyResult.strategy.steps || []).map((st, idx) => (
-                        <li key={idx}>{st}</li>
-                      ))}
-                    </ol>
-                    {strategyResult.strategy.missing?.length > 0 && (
-                      <div className="p-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-800">
-                        Missing: {strategyResult.strategy.missing.join(' · ')}
-                      </div>
-                    )}
-                    <div className="flex justify-end pt-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setInput(strategyResult.starterPrompt);
-                          setAdvisorOpen(false);
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-medium"
-                      >
-                        Start This Plan →
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Quick task presets */}
-              <div>
-                <div className="font-medium text-neutral-700 mb-2">Choose task type:</div>
-                <div className="flex flex-wrap gap-1.5">
-                  {[
-                    { id: 'daglig', label: 'Daily tasks' },
-                    { id: 'kode', label: 'Coding & App Development' },
-                    { id: 'skriv', label: 'Writing, Email & Copy' },
-                    { id: 'dokument', label: 'Large Docs & Analysis' },
-                    { id: 'gratis', label: 'Free / Max Savings' },
-                  ].map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => handleGetAdvice(p.id, advisorTask)}
-                      className={`px-3 py-1.5 rounded-xl border text-xs font-medium transition ${
-                        advisorPreset === p.id
-                          ? 'bg-neutral-900 text-white border-neutral-900'
-                          : 'bg-white text-neutral-700 border-neutral-200 hover:bg-neutral-50'
-                      }`}
-                    >
-                      {p.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Custom project description */}
-              <div>
-                <label className="block font-medium text-neutral-700 mb-1">
-                  Or describe your specific project / task:
-                </label>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={advisorTask}
-                    onChange={(e) => setAdvisorTask(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') handleGetAdvice(advisorPreset, advisorTask);
-                    }}
-                    placeholder="e.g. Build a web app with a customer database and landing page copy..."
-                    className="flex-1 px-3 py-2 rounded-xl border border-neutral-200 focus:outline-none focus:border-neutral-400"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => handleGetAdvice(advisorPreset, advisorTask)}
-                    disabled={advisorLoading}
-                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-medium shrink-0 flex items-center gap-1.5"
-                  >
-                    {advisorLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
-                    Get advice
-                  </button>
-                </div>
-              </div>
-
-              {/* Advisor Output */}
-              {advisorLoading && (
-                <div className="py-8 flex items-center justify-center gap-2 text-neutral-400">
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  Analyzing your {importedCount || models.length} saved OpenRouter models...
-                </div>
-              )}
-
-              {!advisorLoading && advisorResult && (
-                <div className="space-y-3">
-                  <div className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-100 text-neutral-800 leading-relaxed">
-                    {advisorResult.summary}
-                  </div>
-
-                  <div className="space-y-2.5">
-                    {(advisorResult.recommendations || []).map((rec) => {
-                      const isDeployed = appState?.settings?.defaultModel === rec.modelId;
-                      const tRes = modelTestResults[rec.modelId];
-                      return (
-                        <div
-                          key={rec.modelId}
-                          className="p-3.5 rounded-xl border border-neutral-200 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                        >
-                          <div className="space-y-1 min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="text-[10px] font-semibold uppercase tracking-wide px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-700">
-                                {rec.role}
-                              </span>
-                              <span className="font-semibold text-neutral-900 text-xs">
-                                {rec.name}
-                              </span>
-                              {isDeployed && (
-                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-semibold">
-                                  Deployed
-                                </span>
-                              )}
-                            </div>
-                            <div className="font-mono text-[10px] text-neutral-400">
-                              {rec.modelId} · ${rec.promptPer1M} inn / ${rec.completionPer1M} ut per 1M tokens
-                            </div>
-                            <div className="text-neutral-600">{rec.reason}</div>
-                            {tRes && (
-                              <div className={`text-[11px] font-medium ${tRes.ok ? 'text-emerald-600' : 'text-red-500'}`}>
-                                {tRes.ok ? `✓ Live test OK (${tRes.latencyMs} ms)` : `✗ ${tRes.error}`}
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={(e) => handleTestModel(rec.modelId, e)}
-                              disabled={testingModelId === rec.modelId}
-                              className="px-2.5 py-1.5 rounded-lg border border-neutral-200 hover:bg-neutral-50 font-medium text-neutral-700"
-                            >
-                              {testingModelId === rec.modelId ? '...' : 'Test'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedModel(rec.modelId);
-                                setAdvisorOpen(false);
-                              }}
-                              className="px-2.5 py-1.5 rounded-lg border border-neutral-200 hover:bg-neutral-50 font-medium text-neutral-800"
-                            >
-                              Bruk nå
-                            </button>
-                            {!isDeployed && (
-                              <button
-                                type="button"
-                                onClick={(e) => handleDeployModel(rec.modelId, e)}
-                                disabled={deployingModelId === rec.modelId}
-                                className="px-3 py-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 text-white font-medium"
-                              >
-                                {deployingModelId === rec.modelId ? '...' : 'Deploy'}
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      <AdvisorModal
+        open={advisorOpen}
+        onClose={() => setAdvisorOpen(false)}
+        advisorTask={advisorTask}
+        setAdvisorTask={setAdvisorTask}
+        advisorPreset={advisorPreset}
+        advisorLoading={advisorLoading}
+        advisorResult={advisorResult}
+        strategyLoading={strategyLoading}
+        strategyResult={strategyResult}
+        importedCount={importedCount}
+        modelsCount={models.length}
+        appState={appState}
+        modelTestResults={modelTestResults}
+        testingModelId={testingModelId}
+        deployingModelId={deployingModelId}
+        onCheckStrategy={handleCheckStrategy}
+        onGetAdvice={handleGetAdvice}
+        onStartPlan={(starter) => { setInput(starter); setAdvisorOpen(false); }}
+        onTestModel={handleTestModel}
+        onUseModel={(id) => { setSelectedModel(id); setAdvisorOpen(false); }}
+        onDeployModel={handleDeployModel}
+      />
 
       <UsageModal
         open={usageOpen}
@@ -2148,93 +1802,23 @@ export default function App() {
         nokRate={nokRate}
       />
 
-      {/* ---------- CUSTOMIZATIONS MODAL ---------- */}
-      {customOpen && (
-        <div className="fixed inset-0 bg-black/30 backdrop-blur-[2px] flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-2xl border border-neutral-200 shadow-2xl w-full max-w-md overflow-hidden">
-            <div className="px-5 py-4 border-b border-neutral-100 flex items-center justify-between">
-              <div className="font-semibold text-sm">Customizations (Global Rules)</div>
-              <button onClick={() => setCustomOpen(false)} className="text-neutral-400 hover:text-neutral-700">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-5 space-y-3 text-xs">
-              <p className="text-neutral-500">
-                Instructions sent to every model you use in this app:
-              </p>
-              <textarea
-                rows={6}
-                value={globalRulesInput}
-                onChange={(e) => setGlobalRulesInput(e.target.value)}
-                className="w-full p-3 rounded-xl border border-neutral-200 focus:outline-none focus:border-neutral-400"
-              />
-              <div className="flex justify-end gap-2">
-                <button
-                  onClick={() => setCustomOpen(false)}
-                  className="px-3.5 py-2 rounded-xl border border-neutral-200 text-neutral-700"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={handleSaveCustomizations}
-                  className="px-4 py-2 rounded-xl bg-neutral-900 text-white font-medium"
-                >
-                  Save rules
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      <CustomizationsModal
+        open={customOpen}
+        onClose={() => setCustomOpen(false)}
+        globalRulesInput={globalRulesInput}
+        setGlobalRulesInput={setGlobalRulesInput}
+        onSave={handleSaveCustomizations}
+      />
 
-      {/* ---------- ADD PROJECT MODAL ---------- */}
-      {newProjOpen && (
-        <div className="fixed inset-0 bg-black/30 backdrop-blur-[2px] flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-2xl border border-neutral-200 shadow-2xl w-full max-w-md overflow-hidden">
-            <div className="px-5 py-4 border-b border-neutral-100 flex items-center justify-between">
-              <div className="font-semibold text-sm">Add Project Folder</div>
-              <button onClick={() => setNewProjOpen(false)} className="text-neutral-400 hover:text-neutral-700">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <form onSubmit={handleAddProject} className="p-5 space-y-3 text-xs">
-              <div>
-                <label className="block font-medium text-neutral-700 mb-1">Navn</label>
-                <input
-                  value={newProjName}
-                  onChange={(e) => setNewProjName(e.target.value)}
-                  placeholder="f.eks. min-app"
-                  className="w-full px-3 py-2 rounded-xl border border-neutral-200"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-neutral-700 mb-1">Sti på maskinen</label>
-                <input
-                  value={newProjPath}
-                  onChange={(e) => setNewProjPath(e.target.value)}
-                  placeholder="/path/to/your/project"
-                  className="w-full px-3 py-2 rounded-xl border border-neutral-200"
-                />
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setNewProjOpen(false)}
-                  className="px-3.5 py-2 rounded-xl border border-neutral-200"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-xl bg-neutral-900 text-white font-medium"
-                >
-                  Legg til
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <AddProjectModal
+        open={newProjOpen}
+        onClose={() => setNewProjOpen(false)}
+        newProjName={newProjName}
+        setNewProjName={setNewProjName}
+        newProjPath={newProjPath}
+        setNewProjPath={setNewProjPath}
+        onSubmit={handleAddProject}
+      />
       <FilesModal
         open={filesOpen}
         onClose={() => setFilesOpen(false)}

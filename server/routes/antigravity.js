@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { validateBody, antigravityAttachSchema } = require('../lib/schemas');
 
 function registerAntigravityRoutes(app, deps) {
   const {
@@ -24,7 +25,7 @@ function registerAntigravityRoutes(app, deps) {
           let mtime = 0;
           try {
             mtime = fs.statSync(fullPath).mtimeMs;
-          } catch {}
+          } catch (err) { console.warn('[server/routes/antigravity.js]', err?.message || err); }
           return { name: d.name, path: fullPath, updatedAt: mtime };
         })
         .sort((a, b) => b.updatedAt - a.updatedAt);
@@ -40,7 +41,7 @@ function registerAntigravityRoutes(app, deps) {
           let mtime = 0;
           try {
             mtime = fs.statSync(full).mtimeMs;
-          } catch {}
+          } catch (err) { console.warn('[server/routes/antigravity.js]', err?.message || err); }
           return { full, mtime };
         })
         .sort((a, b) => b.mtime - a.mtime)
@@ -65,7 +66,7 @@ function registerAntigravityRoutes(app, deps) {
     });
   });
 
-  app.post('/api/antigravity/projects/attach', (req, res) => {
+  app.post('/api/antigravity/projects/attach', validateBody(antigravityAttachSchema), (req, res) => {
     const store = readStore();
     const { name, path: projPath } = req.body || {};
     if (!name || !projPath) return res.status(400).json({ error: 'name and path are required' });

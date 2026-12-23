@@ -25,6 +25,32 @@ const settingsSchema = z
   })
   .passthrough();
 
+const customizationsSchema = z
+  .object({
+    globalRules: z.string().max(100_000).optional(),
+  })
+  .passthrough();
+
+const projectCreateSchema = z.object({
+  name: z.string().trim().min(1, 'Project name is required').max(120),
+  path: z.string().trim().max(1024).optional(),
+});
+
+const modelIdSchema = z.object({
+  modelId: z.string().trim().min(1, 'modelId is required').max(200),
+});
+
+const modelRecommendSchema = z
+  .object({
+    preset: z.string().max(64).optional(),
+    task: z.string().max(4000).optional(),
+  })
+  .passthrough();
+
+const testKeySchema = z.object({
+  apiKey: z.string().max(512).optional(),
+});
+
 const approvalSchema = z.object({
   approved: z.boolean(),
 });
@@ -34,11 +60,17 @@ const checkpointRestoreSchema = z.object({
   sha: z.string().regex(SHA_RE, 'Invalid checkpoint SHA'),
 });
 
+const workspaceOpenSchema = z.object({
+  projectId: z.string().max(128).optional().nullable(),
+  subpath: z.string().max(1024).optional().nullable(),
+});
+
 const deployGithubSchema = z
   .object({
     folder: z.string().trim().min(1).max(256).optional(),
     repoName: z.string().trim().min(1).max(128).optional(),
     isPrivate: z.boolean().optional(),
+    visibility: z.enum(['public', 'private']).optional(),
     projectId: z.string().max(128).optional().nullable(),
   })
   .passthrough();
@@ -48,8 +80,11 @@ const deployFirebaseSchema = z
     folder: z.string().trim().min(1).max(256).optional(),
     projectId: z.string().max(128).optional().nullable(),
     firebaseProjectId: z.string().max(128).optional(),
+    hostingSiteId: z.string().max(128).optional(),
     siteId: z.string().max(128).optional(),
+    publicDir: z.string().max(256).optional(),
     allowOverwrite: z.boolean().optional(),
+    allowOverwriteExisting: z.boolean().optional(),
   })
   .passthrough();
 
@@ -68,6 +103,63 @@ const mcpServerSchema = z
     args: z.array(z.string().max(512)).max(64).optional(),
     env: z.record(z.string(), z.string()).optional(),
     presetId: z.string().max(64).optional(),
+    connectNow: z.boolean().optional(),
+  })
+  .passthrough();
+
+const strategySchema = z.object({
+  idea: z.string().max(8000).optional(),
+});
+
+const tregSettingsSchema = z.object({
+  tregBaseUrl: z.string().max(512).optional(),
+  tregToken: z.string().max(1024).optional(),
+  tregEnabled: z.boolean().optional(),
+  tregSkillEnabled: z.boolean().optional(),
+});
+
+const tregTestSchema = z.object({
+  tregBaseUrl: z.string().max(512).optional(),
+  tregToken: z.string().max(1024).optional(),
+});
+
+const reaSettingsSchema = z.object({
+  reaEnabled: z.boolean().optional(),
+  reaSkillEnabled: z.boolean().optional(),
+  reaPath: z.string().max(1024).optional(),
+  reaCategory: z.enum(['web', 'js', 'android', 'native', 'all']).optional(),
+});
+
+const reaBrowserLaunchSchema = z.object({
+  url: z.string().max(2048).optional(),
+});
+
+const reaConnectSchema = z.object({
+  reaPath: z.string().max(1024).optional(),
+});
+
+const antigravityAttachSchema = z.object({
+  name: z.string().trim().min(1, 'name is required').max(120),
+  path: z.string().trim().min(1, 'path is required').max(1024),
+});
+
+const openhandsStartSchema = z
+  .object({
+    message: z.string().max(200_000).optional(),
+    projectId: z.string().max(128).optional().nullable(),
+    model: z.string().max(200).optional().nullable(),
+  })
+  .passthrough();
+
+const openhandsMessageSchema = z.object({
+  message: z.string().trim().min(1, 'Message is required').max(200_000),
+});
+
+const openhandsCommitSchema = z
+  .object({
+    conversationId: z.string().max(128).optional(),
+    content: z.string().max(200_000).optional(),
+    costUsd: z.coerce.number().min(0).optional(),
   })
   .passthrough();
 
@@ -92,10 +184,26 @@ module.exports = {
   validateBody,
   chatSchema,
   settingsSchema,
+  customizationsSchema,
+  projectCreateSchema,
+  modelIdSchema,
+  modelRecommendSchema,
+  testKeySchema,
   approvalSchema,
   checkpointRestoreSchema,
+  workspaceOpenSchema,
   deployGithubSchema,
   deployFirebaseSchema,
   deployVercelSchema,
   mcpServerSchema,
+  strategySchema,
+  tregSettingsSchema,
+  tregTestSchema,
+  reaSettingsSchema,
+  reaBrowserLaunchSchema,
+  reaConnectSchema,
+  antigravityAttachSchema,
+  openhandsStartSchema,
+  openhandsMessageSchema,
+  openhandsCommitSchema,
 };

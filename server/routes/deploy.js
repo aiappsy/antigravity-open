@@ -178,7 +178,7 @@ function registerDeployRoutes(app, deps) {
           type: s.type || 'USER_SITE',
         }));
       }
-    } catch {}
+    } catch (err) { console.warn('[server/routes/deploy.js]', err?.message || err); }
     res.json({ ok: true, projectId: firebaseProjectId, sites });
   });
 
@@ -240,7 +240,7 @@ function registerDeployRoutes(app, deps) {
           ((s.name || '').split('/').pop() || s.site || s.id || '').toLowerCase()
         );
       }
-    } catch {}
+    } catch (err) { console.warn('[server/routes/deploy.js]', err?.message || err); }
 
     const siteExists = existingSiteIds.includes(hostingSiteId);
     if (siteExists && !allowOverwriteExisting) {

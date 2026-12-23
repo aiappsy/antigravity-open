@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { exec } = require('child_process');
+const { validateBody, checkpointRestoreSchema, workspaceOpenSchema } = require('../lib/schemas');
 
 const PREVIEW_CSP = [
   "default-src 'self' data: blob: https:",
@@ -21,8 +22,6 @@ function registerWorkspaceRoutes(app, deps) {
     collectFilesRecursive,
     listCheckpoints,
     restoreCheckpoint,
-    validateBody,
-    checkpointRestoreSchema,
   } = deps;
 
   const resolveProjectRoot = (projectId) => {
@@ -55,7 +54,7 @@ function registerWorkspaceRoutes(app, deps) {
     }
   });
 
-  app.post('/api/workspace/open', (req, res) => {
+  app.post('/api/workspace/open', validateBody(workspaceOpenSchema), (req, res) => {
     const { root } = resolveProjectRoot(req.body?.projectId);
     try {
       const target = req.body?.subpath ? safeResolve(root, String(req.body.subpath)) : root;
@@ -82,7 +81,7 @@ function registerWorkspaceRoutes(app, deps) {
         let fileCount = 0;
         try {
           fileCount = collectFilesRecursive(dir, dir, 0, []).filter((f) => f.type === 'file').length;
-        } catch {}
+        } catch (err) { console.warn('[server/routes/workspace.js]', err?.message || err); }
         apps.push({
           folder: e.name,
           hasIndexHtml,

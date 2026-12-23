@@ -131,7 +131,12 @@ export default function FilesModal({ open, onClose, projectId }) {
   const fileCount = files.filter((f) => f.type === 'file').length;
 
   return (
-    <div className="fixed inset-0 bg-black/30 backdrop-blur-[2px] flex items-center justify-center p-4 z-50">
+    <div
+      className="fixed inset-0 bg-black/30 backdrop-blur-[2px] flex items-center justify-center p-4 z-50"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Workspace Files"
+    >
       <div className="bg-white rounded-2xl border border-neutral-200 shadow-2xl w-full max-w-5xl h-[82vh] flex flex-col overflow-hidden">
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-neutral-100 flex items-center justify-between gap-3 shrink-0">
