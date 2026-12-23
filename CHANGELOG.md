@@ -4,6 +4,12 @@ All notable changes to **Open Gravity** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (`0.x` while interfaces evolve).
 
+## [Unreleased]
+
+### Security & Safety
+- Hardened `PreviewPane` iframe sandbox by removing `allow-same-origin` and adding a strict `Content-Security-Policy` header on `/preview/*` so previewed apps cannot access `/api/*`.
+- Added automatic workspace git checkpoints (`server/lib/checkpoints.js`) before every `/api/chat` turn, with `GET /api/workspace/checkpoints`, `POST /api/workspace/checkpoints/restore`, and a one-click **Restore** bar inside `FilesModal`.
+
 ## [0.1.0] - 2026-12-23
 
 ### Added

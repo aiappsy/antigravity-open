@@ -8,6 +8,11 @@ const {
   decryptStoreSecrets,
   getSecretStorageMode,
 } = require('./lib/secrets');
+const {
+  createCheckpoint,
+  listCheckpoints,
+  restoreCheckpoint,
+} = require('./lib/checkpoints');
 const { TregManager } = require('./tregManager');
 const { McpRegistry } = require('./mcpRegistry');
 
@@ -1448,7 +1453,7 @@ app.post('/api/chat', async (req, res) => {
   const { conversationId, projectId, message, model, autoModel } = req.body || {};
 
   if (!store.settings.openRouterApiKey) {
-    return res.status(400).json({ error: 'Legg inn din OpenRouter API-nøkkel i Settings først.' });
+    return res.status(400).json({ error: 'Add your OpenRouter API key in Settings first.' });
   }
 
   const useAutoModel = autoModel !== undefined ? Boolean(autoModel) : store.settings.autoModel !== false;
@@ -1456,6 +1461,9 @@ app.post('/api/chat', async (req, res) => {
   const activeModel = routing ? routing.model : model || store.settings.defaultModel;
   const project = store.projects.find((p) => p.id === projectId) || store.projects[0];
   const workspaceRoot = project?.path || store.settings.workspacePath || DEFAULT_WORKSPACE;
+
+  // R20: Auto-checkpoint the workspace before each agent turn so any bad edit can be undone
+  await createCheckpoint(workspaceRoot, message || 'agent turn');
 
   let conv = store.conversations.find((c) => c.id === conversationId);
   if (!conv) {
@@ -2732,7 +2740,36 @@ app.get('/api/workspace/saved-apps', (req, res) => {
   res.json({ apps });
 });
 
+// ---------- Workspace Git Checkpoints (Undo / Restore) ----------
+app.get('/api/workspace/checkpoints', async (req, res) => {
+  const store = readStore();
+  const project = store.projects.find((p) => p.id === req.query.projectId) || store.projects[0];
+  const root = project?.path || store.settings.workspacePath || DEFAULT_WORKSPACE;
+  const result = await listCheckpoints(root, req.query.limit || 20);
+  res.json(result);
+});
+
+app.post('/api/workspace/checkpoints/restore', async (req, res) => {
+  const store = readStore();
+  const { projectId, sha } = req.body || {};
+  const project = store.projects.find((p) => p.id === projectId) || store.projects[0];
+  const root = project?.path || store.settings.workspacePath || DEFAULT_WORKSPACE;
+  const result = await restoreCheckpoint(root, sha);
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
 // ---------- Live Preview for Saved Workspace Apps ----------
+const PREVIEW_CSP = [
+  "default-src 'self' data: blob: https:",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https:",
+  "style-src 'self' 'unsafe-inline' https:",
+  "img-src 'self' data: blob: https:",
+  "media-src 'self' data: blob: https:",
+  "font-src 'self' data: https:",
+  "connect-src https: wss:",
+  "frame-ancestors 'self' http://localhost:* http://127.0.0.1:*",
+].join('; ');
+
 app.get('/preview/:folder', (req, res) => {
   res.redirect(`/preview/${encodeURIComponent(req.params.folder)}/index.html`);
 });
@@ -2747,6 +2784,8 @@ app.get('/preview/:folder/*', (req, res) => {
     if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) {
       return res.status(404).send('Preview file not found');
     }
+    res.setHeader('Content-Security-Policy', PREVIEW_CSP);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.sendFile(target);
   } catch (err) {
     res.status(403).send(err.message);

@@ -126,7 +126,7 @@ export default function PreviewPane({
             src={url}
             title="Live Preview"
             className="w-full h-full border-0 bg-white"
-            sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
+            sandbox="allow-scripts allow-forms allow-popups allow-modals"
           />
         ) : (
           <div className="h-full flex items-center justify-center text-xs text-neutral-400 p-6 text-center">

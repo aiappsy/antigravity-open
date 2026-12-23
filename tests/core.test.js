@@ -123,3 +123,51 @@ test('secrets helper encrypts and decrypts API keys when safeStorage backend is 
   assert.equal(restored.settings.tregToken, 'treg-tok-456');
   secrets.configureSecretBackend(null);
 });
+
+test('PreviewPane iframe sandbox never combines allow-scripts with allow-same-origin', () => {
+  const fs = require('node:fs');
+  const src = fs.readFileSync(
+    path.join(__dirname, '..', 'client', 'src', 'components', 'PreviewPane.jsx'),
+    'utf8'
+  );
+  const match = src.match(/sandbox="([^"]+)"/);
+  assert.ok(match, 'sandbox attribute should exist on PreviewPane iframe');
+  const tokens = match[1].split(/\s+/);
+  assert.ok(tokens.includes('allow-scripts'));
+  assert.equal(
+    tokens.includes('allow-same-origin'),
+    false,
+    'allow-same-origin must not be combined with allow-scripts'
+  );
+});
+
+test('checkpoints helper creates, lists, and restores workspace snapshots via git', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const { createCheckpoint, listCheckpoints, restoreCheckpoint } = require('../server/lib/checkpoints.js');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'og-cp-'));
+  try {
+    const file = path.join(tmpDir, 'index.html');
+    fs.writeFileSync(file, '<h1>v1</h1>', 'utf8');
+    const cp1 = await createCheckpoint(tmpDir, 'initial version');
+    assert.equal(cp1.ok, true);
+    assert.equal(cp1.created, true);
+
+    fs.writeFileSync(file, '<h1>v2 broken</h1>', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'junk.txt'), 'unwanted', 'utf8');
+
+    const listed = await listCheckpoints(tmpDir, 10);
+    assert.equal(listed.ok, true);
+    assert.equal(listed.checkpoints.length, 1);
+
+    const restored = await restoreCheckpoint(tmpDir, cp1.sha);
+    assert.equal(restored.ok, true);
+    assert.equal(fs.readFileSync(file, 'utf8'), '<h1>v1</h1>');
+    assert.equal(fs.existsSync(path.join(tmpDir, 'junk.txt')), false);
+
+    const bad = await restoreCheckpoint(tmpDir, 'not-a-sha;rm -rf /');
+    assert.equal(bad.ok, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

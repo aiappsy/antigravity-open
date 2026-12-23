@@ -8,6 +8,8 @@ import {
   Loader2,
   Copy,
   Check,
+  History,
+  RotateCcw,
 } from 'lucide-react';
 
 function formatBytes(bytes = 0) {
@@ -26,6 +28,50 @@ export default function FilesModal({ open, onClose, projectId }) {
   const [loadingFile, setLoadingFile] = useState(false);
   const [filter, setFilter] = useState('');
   const [copied, setCopied] = useState(false);
+  const [checkpoints, setCheckpoints] = useState([]);
+  const [selectedSha, setSelectedSha] = useState('');
+  const [restoring, setRestoring] = useState(false);
+  const [checkpointNotice, setCheckpointNotice] = useState('');
+
+  const loadCheckpoints = async () => {
+    try {
+      const r = await fetch(
+        `/api/workspace/checkpoints?projectId=${encodeURIComponent(projectId || '')}&limit=20`
+      ).then((res) => res.json());
+      const list = r.checkpoints || [];
+      setCheckpoints(list);
+      if (list.length > 0 && !list.some((c) => c.sha === selectedSha)) {
+        setSelectedSha(list[0].sha);
+      }
+    } catch {
+      setCheckpoints([]);
+    }
+  };
+
+  const handleRestoreCheckpoint = async () => {
+    if (!selectedSha) return;
+    setRestoring(true);
+    setCheckpointNotice('');
+    try {
+      const r = await fetch('/api/workspace/checkpoints/restore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectId, sha: selectedSha }),
+      }).then((res) => res.json());
+      if (r.ok) {
+        setCheckpointNotice(`Restored workspace to ${r.shortSha}.`);
+        await loadFiles();
+        await loadCheckpoints();
+        if (selectedPath) openFile(selectedPath);
+      } else {
+        setCheckpointNotice(r.error || 'Restore failed.');
+      }
+    } catch (err) {
+      setCheckpointNotice(err.message || 'Restore failed.');
+    } finally {
+      setRestoring(false);
+    }
+  };
 
   const loadFiles = async () => {
     setLoading(true);
@@ -44,6 +90,7 @@ export default function FilesModal({ open, onClose, projectId }) {
   useEffect(() => {
     if (open) {
       loadFiles();
+      loadCheckpoints();
     }
   }, [open, projectId]);
 
@@ -122,6 +169,47 @@ export default function FilesModal({ open, onClose, projectId }) {
               className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-700"
             >
               <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Checkpoints / Undo bar */}
+        <div className="px-5 py-2 border-b border-neutral-100 bg-neutral-50/70 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+          <div className="flex items-center gap-2 text-neutral-600 min-w-0">
+            <History className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
+            <span className="font-medium text-neutral-700 shrink-0">Checkpoints</span>
+            {checkpoints.length === 0 ? (
+              <span className="text-[11px] text-neutral-400">
+                Auto-saved before each agent turn (none yet)
+              </span>
+            ) : (
+              <select
+                value={selectedSha}
+                onChange={(e) => setSelectedSha(e.target.value)}
+                aria-label="Select workspace checkpoint"
+                className="px-2 py-1 rounded-lg border border-neutral-200 bg-white text-[11px] text-neutral-700 max-w-md truncate focus:outline-none focus:border-neutral-400"
+              >
+                {checkpoints.map((cp) => (
+                  <option key={cp.sha} value={cp.sha}>
+                    {cp.shortSha} · {cp.message}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {checkpointNotice && (
+              <span className="text-[11px] text-emerald-700 font-medium">{checkpointNotice}</span>
+            )}
+            <button
+              type="button"
+              onClick={handleRestoreCheckpoint}
+              disabled={restoring || !selectedSha || checkpoints.length === 0}
+              className="px-2.5 py-1 rounded-lg border border-neutral-200 bg-white hover:bg-neutral-100 disabled:opacity-40 text-[11px] font-medium text-neutral-800 flex items-center gap-1"
+              title="Reset workspace files to the selected checkpoint"
+            >
+              {restoring ? <Loader2 className="w-3 h-3 animate-spin" /> : <RotateCcw className="w-3 h-3" />}
+              Restore
             </button>
           </div>
         </div>
