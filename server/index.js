@@ -15,6 +15,8 @@ const {
 } = require('./lib/checkpoints');
 const { getSessionToken, requireLocalAuth } = require('./lib/localAuth');
 const { getCachedFxRates, getFxRates, refreshFxRates } = require('./lib/fxRates');
+const { registerWorkspaceRoutes } = require('./routes/workspace');
+const { registerIntegrationRoutes } = require('./routes/integrations');
 const {
   validateBody,
   chatSchema,
@@ -2115,189 +2117,17 @@ app.post('/api/antigravity/sync-rules', (req, res) => {
   res.json({ ok: true, length: rules.length, globalRules: rules });
 });
 
-// ---------- Custom Open MCP Plugin Registry ----------
-app.get('/api/mcp/servers', (req, res) => {
-  const store = readStore();
-  res.json({
-    servers: mcpRegistry.listStatuses(store.settings.customMcpServers || []),
-    presets: mcpRegistry.getPresets(),
-  });
-});
-
-app.post('/api/mcp/servers', validateBody(mcpServerSchema), async (req, res) => {
-  const store = readStore();
-  const { id, name, command, args, env, connectNow } = req.body || {};
-  if (!id || !command) return res.status(400).json({ ok: false, error: 'id and command are required.' });
-  const list = Array.isArray(store.settings.customMcpServers) ? store.settings.customMcpServers : [];
-  const cfg = {
-    id: String(id).replace(/[^a-z0-9_-]+/gi, '-').toLowerCase(),
-    name: name || id,
-    command,
-    args: Array.isArray(args) ? args : [],
-    env: env && typeof env === 'object' ? env : {},
-  };
-  const idx = list.findIndex((s) => s.id === cfg.id);
-  if (idx >= 0) list[idx] = cfg;
-  else list.push(cfg);
-  store.settings.customMcpServers = list;
-  writeStore(store);
-
-  let status = null;
-  if (connectNow !== false) {
-    try {
-      status = await mcpRegistry.connectServer(cfg);
-    } catch (err) {
-      return res.status(502).json({ ok: false, error: err.message, server: cfg });
-    }
-  }
-  res.json({ ok: true, server: cfg, status });
-});
-
-app.delete('/api/mcp/servers/:id', async (req, res) => {
-  const store = readStore();
-  await mcpRegistry.disconnectServer(req.params.id);
-  store.settings.customMcpServers = (store.settings.customMcpServers || []).filter(
-    (s) => s.id !== req.params.id
-  );
-  writeStore(store);
-  res.json({ ok: true });
-});
-
-// ---------- App Build Strategy Advisor (AI Model vs REA vs Treg) ----------
-app.post('/api/advisor/strategy', (req, res) => {
-  const store = readStore();
-  const idea = String(req.body?.idea || '').trim();
-  const tregStatus = tregManager.getStatus(store.settings);
-  const strategy = selectStrategyForTask(idea, reaManager.connected, tregStatus.enabled);
-  const routing = selectModelForTask(idea, store);
-
-  let starterPrompt = idea || 'Help me plan and build a clean web app in workspace/my-app.';
-  if (strategy.primary === 'rea') {
-    starterPrompt = `${idea}\n\nFirst inspect with REA (auto-saves full evidence to workspace/rea-evidence/), explain how it works with concrete evidence, and then propose the clean app structure.`;
-  } else if (strategy.primary === 'treg') {
-    starterPrompt = `${idea}\n\nFirst use Treg (treg__catalog_search) to find the best live data/media tools and check their per-call price, then show me the plan before calling treg__call.`;
-  } else if (strategy.primary === 'hybrid') {
-    starterPrompt = `${idea}\n\nUse a hybrid plan: (1) inspect the reference target with REA, (2) search Treg catalog for the live data/media APIs we need and check pricing, then (3) build the clean app locally.`;
-  }
-
-  res.json({
-    ok: true,
-    strategy,
-    recommendedModel: routing.model,
-    modelReason: routing.reason,
-    starterPrompt,
-    connections: {
-      rea: reaManager.connected,
-      treg: tregStatus.enabled,
-    },
-  });
-});
-
-// ---------- Treg (treg.to / aiappsy/treg) Tool Catalog Integration ----------
-app.get('/api/treg/status', (req, res) => {
-  const store = readStore();
-  res.json(tregManager.getStatus(store.settings));
-});
-
-app.post('/api/treg/settings', (req, res) => {
-  const store = readStore();
-  const { tregBaseUrl, tregToken, tregEnabled, tregSkillEnabled } = req.body || {};
-  if (typeof tregBaseUrl === 'string' && tregBaseUrl.trim()) {
-    store.settings.tregBaseUrl = tregBaseUrl.trim().replace(/\/+$/, '');
-  }
-  if (tregToken !== undefined && tregToken !== '__KEEP__') {
-    store.settings.tregToken = String(tregToken || '').trim();
-  }
-  if (tregEnabled !== undefined) store.settings.tregEnabled = Boolean(tregEnabled);
-  if (tregSkillEnabled !== undefined) store.settings.tregSkillEnabled = Boolean(tregSkillEnabled);
-  writeStore(store);
-  res.json(tregManager.getStatus(store.settings));
-});
-
-app.post('/api/treg/test', async (req, res) => {
-  const store = readStore();
-  const settings = {
-    ...store.settings,
-    tregBaseUrl: (req.body?.tregBaseUrl || '').trim() || store.settings.tregBaseUrl,
-    tregToken: (req.body?.tregToken || '').trim() || store.settings.tregToken,
-  };
-  const result = await tregManager.testConnection(settings);
-  res.status(result.ok ? 200 : 400).json(result);
-});
-
-app.get('/api/treg/search', async (req, res) => {
-  const store = readStore();
-  const q = String(req.query.q || '').trim();
-  if (!q) return res.json({ ok: true, raw: '' });
-  try {
-    const raw = await tregManager.searchCatalog(store.settings, q, Number(req.query.limit) || 10);
-    res.json({ ok: true, query: q, raw });
-  } catch (err) {
-    res.status(502).json({ ok: false, error: err.message });
-  }
-});
-
-// ---------- REA (Reverse Engineer Anything) MCP Integration ----------
-app.get('/api/rea/status', async (req, res) => {
-  const store = readStore();
-  const browser = await reaManager.checkDebugBrowser();
-  res.json({ ...reaManager.getStatus(store.settings), browser });
-});
-
-app.post('/api/rea/settings', async (req, res) => {
-  const store = readStore();
-  const { reaEnabled, reaSkillEnabled, reaPath, reaCategory } = req.body || {};
-  if (reaEnabled !== undefined) store.settings.reaEnabled = Boolean(reaEnabled);
-  if (reaSkillEnabled !== undefined) store.settings.reaSkillEnabled = Boolean(reaSkillEnabled);
-  if (typeof reaPath === 'string' && reaPath.trim()) store.settings.reaPath = reaPath.trim();
-  if (['web', 'js', 'android', 'native', 'all'].includes(reaCategory)) {
-    store.settings.reaCategory = reaCategory;
-  }
-  writeStore(store);
-  const browser = await reaManager.checkDebugBrowser();
-  res.json({ ...reaManager.getStatus(store.settings), browser });
-});
-
-app.get('/api/rea/browser/status', async (req, res) => {
-  const browser = await reaManager.checkDebugBrowser();
-  res.json(browser);
-});
-
-app.post('/api/rea/browser/launch', async (req, res) => {
-  try {
-    const url = String(req.body?.url || 'https://example.com').trim() || 'https://example.com';
-    const browser = await reaManager.launchDebugBrowser(url);
-    res.json({ ok: true, browser });
-  } catch (err) {
-    res.status(500).json({ ok: false, error: err.message });
-  }
-});
-
-app.post('/api/rea/connect', async (req, res) => {
-  const store = readStore();
-  const customPath = (req.body?.reaPath || '').trim() || store.settings.reaPath;
-  try {
-    const status = await reaManager.connect(customPath);
-    store.settings.reaEnabled = true;
-    if (store.settings.reaSkillEnabled === undefined) store.settings.reaSkillEnabled = true;
-    if (customPath) store.settings.reaPath = customPath;
-    writeStore(store);
-    res.json({ ...status, enabled: true, skillEnabled: store.settings.reaSkillEnabled !== false });
-  } catch (err) {
-    res.status(502).json({
-      ...reaManager.getStatus(store.settings),
-      ok: false,
-      error: err.message || 'Kunne ikke starte REA MCP-serveren.',
-    });
-  }
-});
-
-app.post('/api/rea/disconnect', async (req, res) => {
-  const store = readStore();
-  await reaManager.disconnect();
-  store.settings.reaEnabled = false;
-  writeStore(store);
-  res.json(reaManager.getStatus(store.settings));
+// ---------- Integrations (MCP Registry, Strategy Advisor, Treg, REA) ----------
+registerIntegrationRoutes(app, {
+  readStore,
+  writeStore,
+  mcpRegistry,
+  tregManager,
+  reaManager,
+  selectStrategyForTask,
+  selectModelForTask,
+  validateBody,
+  mcpServerSchema,
 });
 
 process.on('exit', () => {
@@ -2378,44 +2208,16 @@ function collectFilesRecursive(root, dir, depth = 0, out = []) {
   return out;
 }
 
-app.get('/api/workspace/files', (req, res) => {
-  const store = readStore();
-  const project = store.projects.find((p) => p.id === req.query.projectId) || store.projects[0];
-  const root = project?.path || store.settings.workspacePath || DEFAULT_WORKSPACE;
-  if (!fs.existsSync(root)) return res.json({ root, files: [] });
-  const files = collectFilesRecursive(root, root, 0, []);
-  res.json({ root, projectName: project?.name || 'workspace', files });
-});
-
-app.get('/api/workspace/file', (req, res) => {
-  const store = readStore();
-  const project = store.projects.find((p) => p.id === req.query.projectId) || store.projects[0];
-  const root = project?.path || store.settings.workspacePath || DEFAULT_WORKSPACE;
-  try {
-    const target = safeResolve(root, String(req.query.relativePath || ''));
-    if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) {
-      return res.status(404).json({ error: 'File not found' });
-    }
-    const content = fs.readFileSync(target, 'utf8').slice(0, 60000);
-    res.json({ ok: true, relativePath: req.query.relativePath, content });
-  } catch (err) {
-    res.status(403).json({ error: err.message });
-  }
-});
-
-app.post('/api/workspace/open', (req, res) => {
-  const store = readStore();
-  const project = store.projects.find((p) => p.id === req.body?.projectId) || store.projects[0];
-  const root = project?.path || store.settings.workspacePath || DEFAULT_WORKSPACE;
-  try {
-    const target = req.body?.subpath ? safeResolve(root, String(req.body.subpath)) : root;
-    if (process.platform === 'win32') {
-      exec(`explorer.exe "${target}"`);
-    }
-    res.json({ ok: true, path: target });
-  } catch (err) {
-    res.status(403).json({ error: err.message });
-  }
+// ---------- Workspace, Checkpoints & Sandboxed Preview Routes ----------
+registerWorkspaceRoutes(app, {
+  readStore,
+  DEFAULT_WORKSPACE,
+  safeResolve,
+  collectFilesRecursive,
+  listCheckpoints,
+  restoreCheckpoint,
+  validateBody,
+  checkpointRestoreSchema,
 });
 
 // ---------- Deploy Center (GitHub + Firebase Hosting via local authenticated CLIs) ----------
@@ -2734,90 +2536,7 @@ app.post('/api/deploy/firebase', validateBody(deployFirebaseSchema), async (req,
   });
 });
 
-// ---------- Saved REA Projects (auto-shown on home screen) ----------
-app.get('/api/workspace/saved-apps', (req, res) => {
-  const store = readStore();
-  const project = store.projects.find((p) => p.id === req.query.projectId) || store.projects[0];
-  const root = project?.path || store.settings.workspacePath || DEFAULT_WORKSPACE;
-  if (!fs.existsSync(root)) return res.json({ apps: [] });
-  const apps = [];
-  for (const e of fs.readdirSync(root, { withFileTypes: true })) {
-    if (!e.isDirectory() || e.name === 'node_modules' || e.name === '.git') continue;
-    const dir = path.join(root, e.name);
-    const hasIndexHtml = fs.existsSync(path.join(dir, 'index.html'));
-    const hasAnalysis = fs.existsSync(path.join(dir, 'REA_ANALYSIS.md'));
-    const hasReadme = fs.existsSync(path.join(dir, 'README.md'));
-    if (hasIndexHtml || hasAnalysis || e.name.endsWith('-export') || e.name.endsWith('-clone')) {
-      let fileCount = 0;
-      try {
-        fileCount = collectFilesRecursive(dir, dir, 0, []).filter((f) => f.type === 'file').length;
-      } catch {}
-      apps.push({
-        folder: e.name,
-        hasIndexHtml,
-        hasAnalysis,
-        hasReadme,
-        fileCount,
-        previewUrl: hasIndexHtml
-          ? `http://127.0.0.1:3456/preview/${encodeURIComponent(e.name)}/index.html`
-          : null,
-      });
-    }
-  }
-  res.json({ apps });
-});
-
-// ---------- Workspace Git Checkpoints (Undo / Restore) ----------
-app.get('/api/workspace/checkpoints', async (req, res) => {
-  const store = readStore();
-  const project = store.projects.find((p) => p.id === req.query.projectId) || store.projects[0];
-  const root = project?.path || store.settings.workspacePath || DEFAULT_WORKSPACE;
-  const result = await listCheckpoints(root, req.query.limit || 20);
-  res.json(result);
-});
-
-app.post('/api/workspace/checkpoints/restore', validateBody(checkpointRestoreSchema), async (req, res) => {
-  const store = readStore();
-  const { projectId, sha } = req.body || {};
-  const project = store.projects.find((p) => p.id === projectId) || store.projects[0];
-  const root = project?.path || store.settings.workspacePath || DEFAULT_WORKSPACE;
-  const result = await restoreCheckpoint(root, sha);
-  res.status(result.ok ? 200 : 400).json(result);
-});
-
-// ---------- Live Preview for Saved Workspace Apps ----------
-const PREVIEW_CSP = [
-  "default-src 'self' data: blob: https:",
-  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https:",
-  "style-src 'self' 'unsafe-inline' https:",
-  "img-src 'self' data: blob: https:",
-  "media-src 'self' data: blob: https:",
-  "font-src 'self' data: https:",
-  "connect-src https: wss:",
-  "frame-ancestors 'self' http://localhost:* http://127.0.0.1:*",
-].join('; ');
-
-app.get('/preview/:folder', (req, res) => {
-  res.redirect(`/preview/${encodeURIComponent(req.params.folder)}/index.html`);
-});
-
-app.get('/preview/:folder/*', (req, res) => {
-  const store = readStore();
-  const project = store.projects.find((p) => p.id === req.query.projectId) || store.projects[0];
-  const root = project?.path || store.settings.workspacePath || DEFAULT_WORKSPACE;
-  const rel = path.join(req.params.folder, req.params[0] || 'index.html');
-  try {
-    const target = safeResolve(root, rel);
-    if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) {
-      return res.status(404).send('Preview file not found');
-    }
-    res.setHeader('Content-Security-Policy', PREVIEW_CSP);
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.sendFile(target);
-  } catch (err) {
-    res.status(403).send(err.message);
-  }
-});
+// (Workspace saved-apps, checkpoints & /preview/* routes mounted via server/routes/workspace.js)
 
 // ---------- Production Static Frontend ----------
 const CLIENT_DIST = path.join(__dirname, '..', 'client', 'dist');

@@ -1,0 +1,139 @@
+const fs = require('fs');
+const path = require('path');
+const { exec } = require('child_process');
+
+const PREVIEW_CSP = [
+  "default-src 'self' data: blob: https:",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https:",
+  "style-src 'self' 'unsafe-inline' https:",
+  "img-src 'self' data: blob: https:",
+  "media-src 'self' data: blob: https:",
+  "font-src 'self' data: https:",
+  "connect-src https: wss:",
+  "frame-ancestors 'self' http://localhost:* http://127.0.0.1:*",
+].join('; ');
+
+function registerWorkspaceRoutes(app, deps) {
+  const {
+    readStore,
+    DEFAULT_WORKSPACE,
+    safeResolve,
+    collectFilesRecursive,
+    listCheckpoints,
+    restoreCheckpoint,
+    validateBody,
+    checkpointRestoreSchema,
+  } = deps;
+
+  const resolveProjectRoot = (projectId) => {
+    const store = readStore();
+    const project = store.projects.find((p) => p.id === projectId) || store.projects[0];
+    return {
+      project,
+      root: project?.path || store.settings.workspacePath || DEFAULT_WORKSPACE,
+    };
+  };
+
+  app.get('/api/workspace/files', (req, res) => {
+    const { project, root } = resolveProjectRoot(req.query.projectId);
+    if (!fs.existsSync(root)) return res.json({ root, files: [] });
+    const files = collectFilesRecursive(root, root, 0, []);
+    res.json({ root, projectName: project?.name || 'workspace', files });
+  });
+
+  app.get('/api/workspace/file', (req, res) => {
+    const { root } = resolveProjectRoot(req.query.projectId);
+    try {
+      const target = safeResolve(root, String(req.query.relativePath || ''));
+      if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) {
+        return res.status(404).json({ error: 'File not found' });
+      }
+      const content = fs.readFileSync(target, 'utf8').slice(0, 60000);
+      res.json({ ok: true, relativePath: req.query.relativePath, content });
+    } catch (err) {
+      res.status(403).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/workspace/open', (req, res) => {
+    const { root } = resolveProjectRoot(req.body?.projectId);
+    try {
+      const target = req.body?.subpath ? safeResolve(root, String(req.body.subpath)) : root;
+      if (process.platform === 'win32') {
+        exec(`explorer.exe "${target}"`);
+      }
+      res.json({ ok: true, path: target });
+    } catch (err) {
+      res.status(403).json({ error: err.message });
+    }
+  });
+
+  app.get('/api/workspace/saved-apps', (req, res) => {
+    const { root } = resolveProjectRoot(req.query.projectId);
+    if (!fs.existsSync(root)) return res.json({ apps: [] });
+    const apps = [];
+    for (const e of fs.readdirSync(root, { withFileTypes: true })) {
+      if (!e.isDirectory() || e.name === 'node_modules' || e.name === '.git') continue;
+      const dir = path.join(root, e.name);
+      const hasIndexHtml = fs.existsSync(path.join(dir, 'index.html'));
+      const hasAnalysis = fs.existsSync(path.join(dir, 'REA_ANALYSIS.md'));
+      const hasReadme = fs.existsSync(path.join(dir, 'README.md'));
+      if (hasIndexHtml || hasAnalysis || e.name.endsWith('-export') || e.name.endsWith('-clone')) {
+        let fileCount = 0;
+        try {
+          fileCount = collectFilesRecursive(dir, dir, 0, []).filter((f) => f.type === 'file').length;
+        } catch {}
+        apps.push({
+          folder: e.name,
+          hasIndexHtml,
+          hasAnalysis,
+          hasReadme,
+          fileCount,
+          previewUrl: hasIndexHtml
+            ? `http://127.0.0.1:3456/preview/${encodeURIComponent(e.name)}/index.html`
+            : null,
+        });
+      }
+    }
+    res.json({ apps });
+  });
+
+  app.get('/api/workspace/checkpoints', async (req, res) => {
+    const { root } = resolveProjectRoot(req.query.projectId);
+    const result = await listCheckpoints(root, req.query.limit || 20);
+    res.json(result);
+  });
+
+  app.post(
+    '/api/workspace/checkpoints/restore',
+    validateBody(checkpointRestoreSchema),
+    async (req, res) => {
+      const { projectId, sha } = req.body || {};
+      const { root } = resolveProjectRoot(projectId);
+      const result = await restoreCheckpoint(root, sha);
+      res.status(result.ok ? 200 : 400).json(result);
+    }
+  );
+
+  app.get('/preview/:folder', (req, res) => {
+    res.redirect(`/preview/${encodeURIComponent(req.params.folder)}/index.html`);
+  });
+
+  app.get('/preview/:folder/*', (req, res) => {
+    const { root } = resolveProjectRoot(req.query.projectId);
+    const rel = path.join(req.params.folder, req.params[0] || 'index.html');
+    try {
+      const target = safeResolve(root, rel);
+      if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) {
+        return res.status(404).send('Preview file not found');
+      }
+      res.setHeader('Content-Security-Policy', PREVIEW_CSP);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.sendFile(target);
+    } catch (err) {
+      res.status(403).send(err.message);
+    }
+  });
+}
+
+module.exports = { registerWorkspaceRoutes, PREVIEW_CSP };

@@ -14,6 +14,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Added live HTTP behavior tests (`tests/api.test.js`) covering Origin blocking, local auth, Zod validation, and fail-closed approval gates.
 - Added live daily USD/EUR/NOK FX rate fetching (`server/lib/fxRates.js`, `GET /api/fx`) with 24h cache and offline fallback.
 - Added global Express error middleware (`server/index.js`), `docs/architecture.md`, `CONTRIBUTING.md`, `.github/dependabot.yml`, and a CI `security` (`npm audit --omit=dev --audit-level=high`) job.
+- Extracted workspace/preview (`server/routes/workspace.js`) and integration (`server/routes/integrations.js`) route modules out of `server/index.js`, and added `npm run test:coverage` to CI.
 
 ## [0.1.0] - 2026-12-23
 

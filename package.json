@@ -13,6 +13,7 @@
   "scripts": {
     "setup": "npm install",
     "test": "node --test",
+    "test:coverage": "node --test --experimental-test-coverage",
     "lint": "eslint .",
     "format": "prettier --write \"server/**/*.js\" \"client/src/**/*.{js,jsx}\" \"electron/**/*.js\" \"tests/**/*.js\"",
     "format:check": "prettier --check \"server/**/*.js\" \"client/src/**/*.{js,jsx}\" \"electron/**/*.js\" \"tests/**/*.js\"",
