@@ -853,11 +853,11 @@ export default function App() {
             {/* Top Brand Bar */}
             <div className="h-12 px-3.5 flex items-center justify-between border-b border-neutral-200/60">
               <div className="flex items-center gap-2">
-                <div className="w-6 h-6 rounded-md bg-neutral-900 text-white flex items-center justify-center font-bold text-xs tracking-tighter">
-                  A
+                <div className="w-6 h-6 rounded-md bg-neutral-900 text-white flex items-center justify-center font-bold text-[10px] tracking-tighter">
+                  OG
                 </div>
                 <span className="font-semibold text-sm tracking-tight text-neutral-900">
-                  Antigravity Open
+                  Open Gravity
                 </span>
               </div>
               <button
@@ -1171,7 +1171,7 @@ export default function App() {
                 </div>
                 <div className="space-y-1.5">
                   <h2 className="text-xl font-semibold text-neutral-900">
-                    Antigravity Open — Inspect. Build. Ship for pennies.
+                    Open Gravity — Inspect. Build. Ship for pennies.
                   </h2>
                   <p className="text-sm text-neutral-500 max-w-md mx-auto">
                     Auto-routed OpenRouter models, evidence-first REA reverse engineering, 4,500+ Treg
@@ -1884,7 +1884,7 @@ export default function App() {
                     <div className="space-y-3">
                       <div className="p-3.5 rounded-xl bg-neutral-50 border border-neutral-200 space-y-2">
                         <div className="font-semibold text-neutral-900">
-                          1. Globale regler (Antigravity → Antigravity Open)
+                          1. Globale regler (Antigravity → Open Gravity)
                         </div>
                         <p className="text-neutral-600">
                           Synkroniserer dine globale regler fra Antigravity (<code>~/.gemini/GEMINI.md</code>) rett inn i Customizations her, slik at OpenRouter-modellene følger nøyaktig samme retningslinjer.
@@ -1899,10 +1899,10 @@ export default function App() {
 
                       <div className="p-3.5 rounded-xl bg-neutral-50 border border-neutral-200 space-y-1.5">
                         <div className="font-semibold text-neutral-900">
-                          2. Toveis kunnskapsdeling (Antigravity Open → Antigravity)
+                          2. Toveis kunnskapsdeling (Open Gravity → Antigravity)
                         </div>
                         <p className="text-neutral-600">
-                          Alle samtaler du har i Antigravity Open eksporteres automatisk som rene Markdown-filer her, slik at Antigravity kan lese dem når som helst:
+                          Alle samtaler du har i Open Gravity eksporteres automatisk som rene Markdown-filer her, slik at Antigravity kan lese dem når som helst:
                         </p>
                         <div className="font-mono text-[11px] bg-white border border-neutral-200 rounded-lg px-2.5 py-1.5 text-neutral-700 break-all">
                           {syncData?.sharedKnowledgeDir}

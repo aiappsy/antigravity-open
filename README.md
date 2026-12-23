@@ -1,12 +1,15 @@
 # Open Gravity
 
-**Inspect. Enrich. Build. Ship for pennies.**
+**Stop burning $20/mo in AI IDE credits. Inspect, enrich, build, and safely deploy apps for pennies.**
+
+> **One workflow:** Paste a live URL or idea → **REA MCP** inspects with evidence → **Auto-Router** picks the cheapest capable OpenRouter model → **Live side-by-side Preview** updates in real time → **Turn Budget Guard** caps spend (default `$0.25`/turn) → **1-click isolated deploy** to GitHub, Firebase multi-site Hosting, or Vercel.
 
 ![Open Gravity UI](docs/screenshot.png)
 
-**Open Gravity** is an open-source, self-owned AI workbench (Electron + React + Express) built for developers who want the clean workflow of a modern agentic workspace — **with full model freedom, radical cost control, and zero lock-in.**
+[![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/aiappsy/open-gravity/actions/workflows/ci.yml/badge.svg)](https://github.com/aiappsy/open-gravity/actions/workflows/ci.yml)
 
-Instead of locking you into one vendor's expensive credits, Open Gravity combines **everything you need to go from a live URL or idea to a deployed app**:
+**Open Gravity** is an open-source, self-owned AI workbench (Electron + React + Express) built for developers who want a fast, visual agentic workspace — **with full model freedom, radical cost control, and zero vendor lock-in.**
 
 ---
 

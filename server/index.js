@@ -401,7 +401,7 @@ app.post('/api/models/test', async (req, res) => {
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
         'HTTP-Referer': 'http://localhost:5174',
-        'X-Title': 'Antigravity Open',
+        'X-Title': 'Open Gravity',
       },
       body: JSON.stringify({
         model: modelId,
@@ -555,7 +555,7 @@ app.post('/api/models/recommend', async (req, res) => {
           Authorization: `Bearer ${store.settings.openRouterApiKey}`,
           'Content-Type': 'application/json',
           'HTTP-Referer': 'http://localhost:5174',
-          'X-Title': 'Antigravity Open',
+          'X-Title': 'Open Gravity',
         },
         body: JSON.stringify({
           model: advisorModel,
@@ -1014,7 +1014,7 @@ async function runParallelSubagents(tasks = [], store) {
             Authorization: `Bearer ${store.settings.openRouterApiKey}`,
             'Content-Type': 'application/json',
             'HTTP-Referer': 'http://localhost:5173',
-            'X-Title': 'Antigravity Open Subagent',
+            'X-Title': 'Open Gravity Subagent',
           },
           body: JSON.stringify({
             model: chosen,
@@ -1610,7 +1610,7 @@ function autoDetectReaTarget(text = '') {
           Authorization: `Bearer ${store.settings.openRouterApiKey}`,
           'Content-Type': 'application/json',
           'HTTP-Referer': 'http://localhost:5173',
-          'X-Title': 'Antigravity Open',
+          'X-Title': 'Open Gravity',
         },
         body: JSON.stringify({
           model: activeModel,
@@ -1721,7 +1721,7 @@ function autoDetectReaTarget(text = '') {
           Authorization: `Bearer ${store.settings.openRouterApiKey}`,
           'Content-Type': 'application/json',
           'HTTP-Referer': 'http://localhost:5173',
-          'X-Title': 'Antigravity Open',
+          'X-Title': 'Open Gravity',
         },
         body: JSON.stringify({
           model: activeModel,
@@ -2512,7 +2512,7 @@ app.post('/api/deploy/github', async (req, res) => {
     await runCli('git init -b main', targetDir, 15_000);
   }
   await runCli('git add .', targetDir, 20_000);
-  await runCli(`git commit -m "Deploy ${repoName} from Antigravity Open"`, targetDir, 20_000);
+  await runCli(`git commit -m "Deploy ${repoName} from Open Gravity"`, targetDir, 20_000);
 
   // Check if remote origin already exists
   const remoteCheck = await runCli('git remote get-url origin', targetDir, 10_000);
@@ -2759,7 +2759,7 @@ if (fs.existsSync(path.join(CLIENT_DIST, 'index.html'))) {
 function startServer(port = PORT) {
   return new Promise((resolve) => {
     const srv = app.listen(port, '127.0.0.1', () => {
-      console.log(`Antigravity Open server running on http://localhost:${port}`);
+      console.log(`Open Gravity server running on http://localhost:${port}`);
       // Auto-reconnect REA in the background if user previously enabled it
       try {
         const s = readStore();

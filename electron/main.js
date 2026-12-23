@@ -26,7 +26,7 @@ async function createWindow() {
     height: 880,
     minWidth: 960,
     minHeight: 640,
-    title: 'Antigravity Open',
+    title: 'Open Gravity',
     backgroundColor: '#ffffff',
     autoHideMenuBar: true,
     webPreferences: {
