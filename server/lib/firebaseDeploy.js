@@ -242,7 +242,8 @@ function appUsesFirebaseEnv(plan) {
 async function getOrCreateWebAppConfig(runCli, firebaseProjectId, displayName, cwd) {
   const list = await runCli(`firebase apps:list WEB --project ${firebaseProjectId} --json`, cwd, 30_000);
   const parsed = parseCliJson(list.stdout);
-  let appId = (parsed?.result || []).find((a) => a.displayName === displayName)?.appId || parsed?.result?.[0]?.appId;
+  // Only reuse a Web App registered for THIS site — never borrow another app's registration.
+  let appId = (parsed?.result || []).find((a) => a.displayName === displayName)?.appId;
   if (!appId) {
     const created = await runCli(
       `firebase apps:create WEB "${displayName}" --project ${firebaseProjectId} --json`,
@@ -312,7 +313,7 @@ async function listSites(runCli, firebaseProjectId, cwd) {
  */
 async function deployHosting(opts) {
   const { runCli, targetDir, firebaseProjectId, allowOverwriteExisting = false, log = () => {} } = opts;
-  const hostingSiteId = slugify(opts.hostingSiteId);
+  let hostingSiteId = slugify(opts.hostingSiteId);
   const steps = [];
   const note = (s) => {
     steps.push(s);
@@ -389,13 +390,23 @@ async function deployHosting(opts) {
     throw new Error(`Build output "${publicDir}" has no index.html — nothing to deploy.`);
   }
 
-  // 6. Dedicated site
+  // 6. Dedicated site (site IDs are GLOBAL across Firebase — auto-pick Google's suggested free ID)
   if (!siteExists) {
-    const createRes = await runCli(
+    let createRes = await runCli(
       `firebase hosting:sites:create ${hostingSiteId} --project ${firebaseProjectId} --non-interactive`,
       targetDir,
       60_000
     );
+    const suggestion = createRes.output.match(/reserved by another project; try something like `([a-z0-9-]+)`/i);
+    if (!createRes.ok && suggestion) {
+      note(`Site ID "${hostingSiteId}" is taken globally — using "${suggestion[1]}"`);
+      hostingSiteId = suggestion[1];
+      createRes = await runCli(
+        `firebase hosting:sites:create ${hostingSiteId} --project ${firebaseProjectId} --non-interactive`,
+        targetDir,
+        60_000
+      );
+    }
     if (!createRes.ok && !/already exists/i.test(createRes.output)) {
       throw new Error(`Could not create isolated site "${hostingSiteId}": ${explainFailure(createRes.output, targetDir)}`);
     }
