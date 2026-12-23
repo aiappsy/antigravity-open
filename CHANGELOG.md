@@ -12,6 +12,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Added per-session `X-Local-Auth` token enforcement (`server/lib/localAuth.js`, `GET /api/session`, transparent client interceptor) on all mutating `/api/*` routes.
 - Added Zod request body validation (`server/lib/schemas.js`) on chat, settings, approvals, checkpoints, MCP, and deploy POST routes.
 - Added live HTTP behavior tests (`tests/api.test.js`) covering Origin blocking, local auth, Zod validation, and fail-closed approval gates.
+- Added live daily USD/EUR/NOK FX rate fetching (`server/lib/fxRates.js`, `GET /api/fx`) with 24h cache and offline fallback.
+- Added global Express error middleware (`server/index.js`), `docs/architecture.md`, `CONTRIBUTING.md`, `.github/dependabot.yml`, and a CI `security` (`npm audit --omit=dev --audit-level=high`) job.
 
 ## [0.1.0] - 2026-12-23
 

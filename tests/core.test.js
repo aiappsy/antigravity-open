@@ -171,3 +171,31 @@ test('checkpoints helper creates, lists, and restores workspace snapshots via gi
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('fxRates fetches live EUR/NOK rates, caches them, and falls back safely offline', async () => {
+  const fx = require('../server/lib/fxRates.js');
+  fx.resetFxCache();
+  assert.equal(fx.getCachedFxRates().source, 'fallback');
+
+  let calls = 0;
+  const mockFetch = async () => {
+    calls += 1;
+    return {
+      ok: true,
+      json: async () => ({ rates: { EUR: 0.9123, NOK: 11.15 } }),
+    };
+  };
+
+  const live = await fx.getFxRates(mockFetch);
+  assert.equal(live.source, 'live');
+  assert.equal(live.rates.EUR, 0.9123);
+  assert.equal(live.rates.NOK, 11.15);
+  assert.equal(calls, 1);
+
+  // Second call within 24h TTL uses cache without calling fetch again
+  const cached = await fx.getFxRates(mockFetch);
+  assert.equal(cached.rates.NOK, 11.15);
+  assert.equal(calls, 1);
+
+  fx.resetFxCache();
+});

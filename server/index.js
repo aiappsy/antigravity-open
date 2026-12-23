@@ -14,6 +14,7 @@ const {
   restoreCheckpoint,
 } = require('./lib/checkpoints');
 const { getSessionToken, requireLocalAuth } = require('./lib/localAuth');
+const { getCachedFxRates, getFxRates, refreshFxRates } = require('./lib/fxRates');
 const {
   validateBody,
   chatSchema,
@@ -246,10 +247,16 @@ const CURATED_MODELS = [
 ];
 
 // ---------- Store Endpoints ----------
+app.get('/api/fx', async (req, res) => {
+  const fx = await getFxRates();
+  res.json(fx);
+});
+
 app.get('/api/state', (req, res) => {
   const store = readStore();
   res.json({
     ...store,
+    fx: getCachedFxRates(),
     settings: {
       ...store.settings,
       hasApiKey: Boolean(store.settings.openRouterApiKey),
@@ -2822,7 +2829,15 @@ if (fs.existsSync(path.join(CLIENT_DIST, 'index.html'))) {
   });
 }
 
+// R23: Global Express error middleware — never leak raw stack traces to clients
+app.use((err, req, res, _next) => {
+  console.error(`[${new Date().toISOString()}] Unhandled error on ${req.method} ${req.path}:`, err.message);
+  if (res.headersSent) return;
+  res.status(err.status || 500).json({ error: 'Internal server error' });
+});
+
 function startServer(port = PORT) {
+  refreshFxRates().catch(() => {});
   return new Promise((resolve) => {
     const srv = app.listen(port, '127.0.0.1', () => {
       console.log(`Open Gravity server running on http://localhost:${port}`);

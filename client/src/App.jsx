@@ -38,7 +38,7 @@ import {
   Square,
 } from 'lucide-react';
 
-function formatCost(usd, currency = 'USD', nokRate = 10.8) {
+function formatCost(usd, currency = 'USD', nokRate = 10.8, eurRate = 0.92) {
   const val = usd || 0;
   if (currency === 'NOK') {
     const nok = val * nokRate;
@@ -46,7 +46,7 @@ function formatCost(usd, currency = 'USD', nokRate = 10.8) {
     return `${nok.toFixed(2)} kr`;
   }
   if (currency === 'EUR') {
-    const eur = val * 0.92;
+    const eur = val * eurRate;
     if (eur < 0.001 && eur > 0) return '< €0.001';
     return `€${eur < 0.01 ? eur.toFixed(4) : eur.toFixed(2)}`;
   }
@@ -577,7 +577,8 @@ export default function App() {
     name: selectedModel.split('/').pop(),
     tier: 'Custom',
   };
-  const nokRate = appState?.settings?.nokRate || 10.8;
+  const nokRate = appState?.fx?.rates?.NOK || appState?.settings?.nokRate || 10.8;
+  const eurRate = appState?.fx?.rates?.EUR || 0.92;
 
   const handleSaveSettings = async (e) => {
     e.preventDefault();
@@ -1127,7 +1128,7 @@ export default function App() {
             >
               <Activity className="w-3.5 h-3.5 text-emerald-600" />
               <span className="font-medium">
-                {formatCost(appState?.usage?.totalCostUsd || 0, appState?.settings?.currency || 'USD', nokRate)}
+                {formatCost(appState?.usage?.totalCostUsd || 0, appState?.settings?.currency || 'USD', nokRate, eurRate)}
               </span>
             </button>
 
@@ -1446,7 +1447,7 @@ export default function App() {
                       )}
                       {m.costUsd !== undefined && (
                         <span>
-                          {formatCost(m.costUsd, appState?.settings?.currency || 'USD', nokRate)} (${m.costUsd.toFixed(5)})
+                          {formatCost(m.costUsd, appState?.settings?.currency || 'USD', nokRate, eurRate)} (${m.costUsd.toFixed(5)})
                         </span>
                       )}
                       {m.tokens && (
