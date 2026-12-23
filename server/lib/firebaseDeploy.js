@@ -333,7 +333,9 @@ async function deployHosting(opts) {
 
   const sites = await listSites(runCli, firebaseProjectId, targetDir);
   const siteExists = sites.some((s) => s.siteId === hostingSiteId);
-  if (siteExists && !allowOverwriteExisting) {
+  // A site this same folder deployed before (recorded in its firebase.json) is OUR app — updating it is safe.
+  const ownSite = readJson(path.join(targetDir, 'firebase.json'))?.hosting?.site === hostingSiteId;
+  if (siteExists && !allowOverwriteExisting && !ownSite) {
     throw Object.assign(
       new Error(
         `Site "${hostingSiteId}" already exists in ${firebaseProjectId}. Choose a new unique Site ID, or allow updating it if it is this same app.`
