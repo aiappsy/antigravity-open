@@ -17,6 +17,7 @@ const {
 } = require('./lib/checkpoints');
 const { getSessionToken, requireLocalAuth } = require('./lib/localAuth');
 const { getCachedFxRates, getFxRates, refreshFxRates } = require('./lib/fxRates');
+const { readLocalFileWithPdfSupport } = require('./lib/localFileReader');
 const { registerWorkspaceRoutes } = require('./routes/workspace');
 const { registerIntegrationRoutes } = require('./routes/integrations');
 const { registerAntigravityRoutes } = require('./routes/antigravity');
@@ -119,13 +120,31 @@ const AGENT_TOOLS = [
     type: 'function',
     function: {
       name: 'read_file',
-      description: 'Read text contents of a file inside the workspace',
+      description: 'Read text (or extract text from PDF) of a file inside the active workspace',
       parameters: {
         type: 'object',
         properties: {
           relativePath: { type: 'string', description: 'Relative path from workspace root' },
         },
         required: ['relativePath'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_local_file',
+      description:
+        'Read a file anywhere on the user local machine by absolute path (supports text, code, markdown, JSON, and PDF text extraction). Requires user approval in Ask mode.',
+      parameters: {
+        type: 'object',
+        properties: {
+          filePath: {
+            type: 'string',
+            description: 'Absolute path on the local machine, e.g. C:\\Users\\name\\Downloads\\doc.pdf',
+          },
+        },
+        required: ['filePath'],
       },
     },
   },
@@ -436,8 +455,11 @@ async function executeLocalTool(name, args, workspaceRoot) {
   }
   if (name === 'read_file') {
     const target = safeResolve(workspaceRoot, args.relativePath);
-    if (!fs.existsSync(target)) return `Filen finnes ikke: ${args.relativePath}`;
-    return fs.readFileSync(target, 'utf8').slice(0, 20000);
+    if (!fs.existsSync(target)) return `File not found: ${args.relativePath}`;
+    return readLocalFileWithPdfSupport(target, 20_000);
+  }
+  if (name === 'read_local_file') {
+    return readLocalFileWithPdfSupport(args.filePath, 24_000);
   }
   if (name === 'write_file') {
     const target = safeResolve(workspaceRoot, args.relativePath);
@@ -906,7 +928,7 @@ function autoDetectReaTarget(text = '') {
   const llmMessages = [
     {
       role: 'system',
-      content: `${store.customizations.globalRules || ''}${APP_ARCHITECT_PLAYBOOK}${reaSkillSuffix}${tregSkillSuffix}\n\nDu er en proaktiv, veiledende arkitekt- og kodeagent med tilgang til brukerens lokale arbeidsområde: ${workspaceRoot}. Current recommended strategy for this message: **${strategy.label}** (${strategy.reason}).${strategy.missing?.length ? ` Missing connections: ${strategy.missing.join('; ')}.` : ''} Bruk verktøyene direkte når brukeren ber deg lese, opprette, kjøre kode, pushe til GitHub (github_push) eller deploye isolert til Firebase (firebase_list_sites / firebase_deploy_isolated). Avslutt ALLTID svaret med én kort, naturlig anbefaling om neste steg og spør om brukeren vil at du skal gjøre det.`,
+      content: `${store.customizations.globalRules || ''}${APP_ARCHITECT_PLAYBOOK}${reaSkillSuffix}${tregSkillSuffix}\n\nIMPORTANT: You run locally inside Open Gravity on the user's computer and DO have direct access to their local filesystem via tools: \`read_file\` (inside workspace: ${workspaceRoot}), \`read_local_file\` (ANY explicit absolute path on the user's machine, including PDFs — extracts text automatically), \`write_file\`, \`edit_file\`, \`grep_search\`, and \`run_command\`. NEVER say you cannot access local files or ask the user to upload a file when they give you a path — call \`read_local_file\` immediately! Current recommended strategy for this message: **${strategy.label}** (${strategy.reason}).${strategy.missing?.length ? ` Missing connections: ${strategy.missing.join('; ')}.` : ''} Use tools directly when asked to read, edit, run commands, push to GitHub (github_push), or deploy isolated to Firebase (firebase_list_sites / firebase_deploy_isolated). Finish with one short natural suggestion for the next step.`,
     },
     ...conv.messages.map((m) => ({ role: m.role, content: m.content })),
   ];
@@ -1011,11 +1033,11 @@ function autoDetectReaTarget(text = '') {
             } else {
               result = await executeDeployTool(fnName, parsedArgs, workspaceRoot, project?.id);
             }
-          } else if (fnName === 'run_command' && store.settings.approvalMode === 'ask') {
+          } else if ((fnName === 'run_command' || fnName === 'read_local_file') && store.settings.approvalMode === 'ask') {
             const approved = await requestApproval(sendEvent, fnName, parsedArgs, (id) => myApprovals.add(id));
             result = approved
               ? await executeLocalTool(fnName, parsedArgs, workspaceRoot)
-              : 'Kommandoen ble ikke godkjent av brukeren (avvist eller tidsavbrudd). Ikke prøv å kjøre den på nytt uten å spørre.';
+              : 'Action was not approved by the user (denied or timed out). Do not retry without asking.';
           } else {
             result = await executeLocalTool(fnName, parsedArgs, workspaceRoot);
           }

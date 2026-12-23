@@ -199,3 +199,20 @@ test('fxRates fetches live EUR/NOK rates, caches them, and falls back safely off
 
   fx.resetFxCache();
 });
+
+test('localFileReader reads local text files and handles missing paths safely', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const { readLocalFileWithPdfSupport } = require('../server/lib/localFileReader.js');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'og-read-'));
+  try {
+    const file = path.join(tmpDir, 'notes.txt');
+    fs.writeFileSync(file, 'Hello from local machine', 'utf8');
+    const out = await readLocalFileWithPdfSupport(file);
+    assert.equal(out, 'Hello from local machine');
+    const missing = await readLocalFileWithPdfSupport(path.join(tmpDir, 'nope.pdf'));
+    assert.match(missing, /File not found/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
