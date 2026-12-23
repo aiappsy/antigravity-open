@@ -50,22 +50,33 @@ function decryptSecret(value) {
   if (!value) return '';
   if (typeof value === 'string') return value;
   if (isEncryptedBlob(value)) {
-    if (!isEncryptionAvailable()) return '';
+    if (!isEncryptionAvailable()) {
+      console.warn('[secrets] Encrypted secret present in store.json, but safeStorage is unavailable in this mode (web/CLI).');
+      return '';
+    }
     try {
       return String(activeBackend.decrypt(Buffer.from(value.data, 'base64')) || '');
-    } catch {
+    } catch (err) {
+      console.warn('[secrets] Failed to decrypt safeStorage secret:', err?.message || err);
       return '';
     }
   }
   return '';
 }
 
-function encryptStoreSecrets(data) {
+function encryptStoreSecrets(data, existingRawSettings = null) {
   if (!data || typeof data !== 'object' || !data.settings) return data;
   const nextSettings = { ...data.settings };
   for (const field of SECRET_FIELDS) {
     if (nextSettings[field]) {
       nextSettings[field] = encryptSecret(nextSettings[field]);
+    } else if (
+      existingRawSettings &&
+      isEncryptedBlob(existingRawSettings[field]) &&
+      !isEncryptionAvailable()
+    ) {
+      // Never wipe an existing Electron-encrypted secret when saving from plain web/CLI mode
+      nextSettings[field] = existingRawSettings[field];
     }
   }
   return { ...data, settings: nextSettings };

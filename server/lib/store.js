@@ -120,7 +120,16 @@ const CURATED_MODELS = [
 
 function writeStore(data) {
   const tmpPath = `${STORE_PATH}.tmp`;
-  const persisted = encryptStoreSecrets(data);
+  let existingRawSettings = null;
+  try {
+    if (fs.existsSync(STORE_PATH)) {
+      const existing = JSON.parse(fs.readFileSync(STORE_PATH, 'utf8'));
+      existingRawSettings = existing?.settings || null;
+    }
+  } catch {
+    existingRawSettings = null;
+  }
+  const persisted = encryptStoreSecrets(data, existingRawSettings);
   fs.writeFileSync(tmpPath, JSON.stringify(persisted, null, 2), { mode: 0o600 });
   fs.renameSync(tmpPath, STORE_PATH);
 }
