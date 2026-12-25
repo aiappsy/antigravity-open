@@ -121,7 +121,7 @@ function registerWorkspaceRoutes(app, deps) {
           hasReadme,
           fileCount,
           previewUrl: hasIndexHtml
-            ? `http://127.0.0.1:3456/preview/${encodeURIComponent(e.name)}/index.html`
+            ? `/preview/${encodeURIComponent(e.name)}/index.html`
             : null,
         });
       }

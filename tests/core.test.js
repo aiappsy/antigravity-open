@@ -141,6 +141,17 @@ test('PreviewPane iframe sandbox never combines allow-scripts with allow-same-or
   );
 });
 
+test('Electron main enables hardened webviewTag and new-window IPC handler', () => {
+  const fs = require('node:fs');
+  const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'electron', 'main.js'), 'utf8');
+  const preloadSrc = fs.readFileSync(path.join(__dirname, '..', 'electron', 'preload.js'), 'utf8');
+  assert.match(mainSrc, /webviewTag:\s*true/);
+  assert.match(mainSrc, /will-attach-webview/);
+  assert.match(mainSrc, /open-gravity:open-new-window/);
+  assert.match(mainSrc, /isAllowedHttpUrl/);
+  assert.match(preloadSrc, /openNewWindow/);
+});
+
 test('checkpoints helper creates, lists, and restores workspace snapshots via git', async () => {
   const fs = require('node:fs');
   const os = require('node:os');

@@ -1,9 +1,50 @@
-const { app, BrowserWindow, shell, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, safeStorage } = require('electron');
 const path = require('path');
 const net = require('net');
 
+const BROWSER_PARTITION = 'persist:opengravity-browser';
+
 let mainWindow = null;
 let serverInstance = null;
+
+function isAllowedHttpUrl(raw) {
+  try {
+    const parsed = new URL(String(raw || ''));
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function openStandaloneWindow(url) {
+  if (!isAllowedHttpUrl(url)) return false;
+  const child = new BrowserWindow({
+    width: 1280,
+    height: 840,
+    minWidth: 720,
+    minHeight: 520,
+    backgroundColor: '#ffffff',
+    autoHideMenuBar: true,
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      partition: BROWSER_PARTITION,
+    },
+  });
+
+  child.webContents.setWindowOpenHandler(({ url: nextUrl }) => {
+    if (isAllowedHttpUrl(nextUrl)) {
+      openStandaloneWindow(nextUrl);
+    }
+    return { action: 'deny' };
+  });
+
+  child.loadURL(url).catch((err) => {
+    console.warn('[electron/main.js] Failed to load standalone window URL:', err?.message || err);
+  });
+  return true;
+}
 
 function findFreePort(startPort = 3457) {
   return new Promise((resolve) => {
@@ -40,11 +81,15 @@ async function createWindow() {
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
+      webviewTag: true,
+      preload: path.join(__dirname, 'preload.js'),
     },
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    if (isAllowedHttpUrl(url)) {
+      shell.openExternal(url);
+    }
     return { action: 'deny' };
   });
 
@@ -55,13 +100,47 @@ async function createWindow() {
   });
 }
 
+// Harden embedded <webview> tags and route target="_blank" popups to standalone windows
+app.on('web-contents-created', (_event, contents) => {
+  contents.on('will-attach-webview', (event, webPreferences, params) => {
+    delete webPreferences.preload;
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.sandbox = true;
+    if (!isAllowedHttpUrl(params.src)) {
+      event.preventDefault();
+    }
+  });
+
+  if (contents.getType() === 'webview') {
+    contents.setWindowOpenHandler(({ url }) => {
+      if (isAllowedHttpUrl(url)) {
+        openStandaloneWindow(url);
+      }
+      return { action: 'deny' };
+    });
+  }
+});
+
+ipcMain.handle('open-gravity:open-new-window', (_event, url) => {
+  return openStandaloneWindow(url);
+});
+
+ipcMain.handle('open-gravity:open-external', async (_event, url) => {
+  if (!isAllowedHttpUrl(url)) return false;
+  await shell.openExternal(url);
+  return true;
+});
+
 app.whenReady().then(createWindow);
 
 app.on('window-all-closed', () => {
   if (serverInstance) {
     try {
       serverInstance.close();
-    } catch {}
+    } catch {
+      /* ignore close error */
+    }
   }
   if (process.platform !== 'darwin') {
     app.quit();

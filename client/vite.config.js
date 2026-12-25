@@ -22,6 +22,10 @@ export default defineConfig({
         target: 'http://127.0.0.1:3456',
         changeOrigin: true,
       },
+      '/preview': {
+        target: 'http://127.0.0.1:3456',
+        changeOrigin: true,
+      },
     },
   },
 });

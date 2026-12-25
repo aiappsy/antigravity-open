@@ -181,7 +181,7 @@ export default function App() {
   const [reaError, setReaError] = useState('');
   const [filesOpen, setFilesOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
-  const [previewUrl, setPreviewUrl] = useState('http://127.0.0.1:3456/preview/muse-clone/index.html');
+  const [previewUrl, setPreviewUrl] = useState('/preview/muse-clone/index.html');
   const [previewWidth, setPreviewWidth] = useState(500);
   const [savedApps, setSavedApps] = useState([]);
   const [deployFolder, setDeployFolder] = useState(null);
@@ -1254,7 +1254,7 @@ export default function App() {
 
                   <button
                     type="button"
-                    onClick={() => openInPreview('http://127.0.0.1:3456/preview/muse-clone/index.html')}
+                    onClick={() => openInPreview('/preview/muse-clone/index.html')}
                     className="p-3.5 rounded-xl border border-neutral-200 bg-white hover:border-neutral-300 hover:bg-neutral-50 transition text-left"
                   >
                     <div className="text-[10px] font-semibold uppercase tracking-wide text-blue-600 mb-1">
@@ -1374,7 +1374,28 @@ export default function App() {
                       </div>
                     )}
                     <div className="prose-ag text-sm text-neutral-800">
-                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{m.content}</ReactMarkdown>
+                      <ReactMarkdown
+                        remarkPlugins={[remarkGfm]}
+                        components={{
+                          a: ({ href, children, ...props }) => (
+                            <a
+                              {...props}
+                              href={href}
+                              onClick={(e) => {
+                                if (href && /^https?:\/\//i.test(href) && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                                  e.preventDefault();
+                                  openInPreview(href);
+                                }
+                              }}
+                              title={href && /^https?:\/\//i.test(href) ? 'Open in right pane (Ctrl+click for external)' : undefined}
+                            >
+                              {children}
+                            </a>
+                          ),
+                        }}
+                      >
+                        {m.content}
+                      </ReactMarkdown>
                     </div>
                     {m.nextStep && (
                       <div className="mt-3 p-3.5 rounded-xl border border-indigo-200 bg-indigo-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1394,7 +1415,7 @@ export default function App() {
                                 if (act.type === 'files') setFilesOpen(true);
                                 else if (act.type === 'preview')
                                   openInPreview(
-                                    `http://127.0.0.1:3456/preview/${encodeURIComponent(
+                                    `/preview/${encodeURIComponent(
                                       act.folder || m.nextStep.folder || 'muse-clone'
                                     )}/index.html`
                                   );
@@ -1449,7 +1470,7 @@ export default function App() {
                                 type="button"
                                 onClick={() =>
                                   openInPreview(
-                                    `http://127.0.0.1:3456/preview/${encodeURIComponent(folder)}/index.html`
+                                    `/preview/${encodeURIComponent(folder)}/index.html`
                                   )
                                 }
                                 className="px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white hover:bg-neutral-50 text-xs font-medium text-neutral-700"
