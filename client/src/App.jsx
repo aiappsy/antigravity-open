@@ -195,6 +195,10 @@ export default function App() {
   const [pluginsOpen, setPluginsOpen] = useState(false);
   const [pluginsSummary, setPluginsSummary] = useState({ connectedCount: 0, toolCount: 0 });
   const [pendingApproval, setPendingApproval] = useState(null);
+  const [cloudAuth, setCloudAuth] = useState({ checked: false, required: false, authenticated: true });
+  const [cloudPassword, setCloudPassword] = useState('');
+  const [cloudAuthError, setCloudAuthError] = useState('');
+  const [cloudAuthBusy, setCloudAuthBusy] = useState(false);
 
   const handleApprovalDecision = async (approvalId, approved) => {
     setPendingApproval(null);
@@ -640,15 +644,62 @@ export default function App() {
   };
 
   useEffect(() => {
-    loadState();
-    checkOpenHands();
-    loadReaStatus();
-    loadTregStatus();
-    loadPluginsSummary();
-    loadSavedApps();
-    const interval = setInterval(checkOpenHands, 15000);
-    return () => clearInterval(interval);
+    let interval;
+    const boot = async () => {
+      try {
+        const authRes = await fetch('/api/auth/status').then((r) => r.json());
+        if (authRes?.required && !authRes?.authenticated) {
+          setCloudAuth({ checked: true, required: true, authenticated: false });
+          return;
+        }
+        setCloudAuth({ checked: true, required: Boolean(authRes?.required), authenticated: true });
+      } catch {
+        setCloudAuth({ checked: true, required: false, authenticated: true });
+      }
+      loadState();
+      checkOpenHands();
+      loadReaStatus();
+      loadTregStatus();
+      loadPluginsSummary();
+      loadSavedApps();
+      interval = setInterval(checkOpenHands, 15000);
+    };
+    boot();
+    return () => {
+      if (interval) clearInterval(interval);
+    };
   }, []);
+
+  const handleCloudLogin = async (e) => {
+    e.preventDefault();
+    setCloudAuthError('');
+    if (!cloudPassword.trim()) return;
+    setCloudAuthBusy(true);
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: cloudPassword }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        setCloudAuthError(data.error || 'Incorrect password.');
+        return;
+      }
+      setCloudPassword('');
+      setCloudAuth({ checked: true, required: true, authenticated: true });
+      loadState();
+      checkOpenHands();
+      loadReaStatus();
+      loadTregStatus();
+      loadPluginsSummary();
+      loadSavedApps();
+    } catch (err) {
+      setCloudAuthError(err.message || 'Login failed.');
+    } finally {
+      setCloudAuthBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (activeProjectId) {
@@ -1018,6 +1069,52 @@ export default function App() {
     acc[m.tier].push(m);
     return acc;
   }, {});
+
+  if (cloudAuth.required && !cloudAuth.authenticated) {
+    return (
+      <div className="min-h-screen w-screen bg-[#F9FAFB] flex items-center justify-center p-4">
+        <form
+          onSubmit={handleCloudLogin}
+          className="w-full max-w-sm bg-white rounded-2xl border border-neutral-200 shadow-lg p-6 space-y-4"
+        >
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-neutral-900 text-white flex items-center justify-center text-xs font-bold">
+              OG
+            </div>
+            <div>
+              <div className="text-sm font-semibold text-neutral-900">Open Gravity</div>
+              <div className="text-[11px] text-neutral-500">Private Cloud Instance</div>
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-neutral-700 mb-1.5">
+              Access Password
+            </label>
+            <input
+              type="password"
+              autoFocus
+              value={cloudPassword}
+              onChange={(e) => setCloudPassword(e.target.value)}
+              placeholder="Enter password to unlock"
+              className="w-full px-3 py-2 rounded-xl border border-neutral-200 text-sm focus:outline-none focus:border-neutral-400"
+            />
+          </div>
+          {cloudAuthError && (
+            <div className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+              {cloudAuthError}
+            </div>
+          )}
+          <button
+            type="submit"
+            disabled={cloudAuthBusy}
+            className="w-full py-2.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-white text-sm font-medium transition disabled:opacity-60"
+          >
+            {cloudAuthBusy ? 'Unlocking…' : 'Unlock Open Gravity'}
+          </button>
+        </form>
+      </div>
+    );
+  }
 
   return (
     <div className="h-screen w-screen flex bg-white text-neutral-900 overflow-hidden select-none">

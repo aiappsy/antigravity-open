@@ -1,0 +1,15 @@
+node_modules/
+client/node_modules/
+client/dist/
+data/
+workspace/
+shared-knowledge/
+release/
+electron/
+tests/
+docs/
+.git/
+.github/
+.env
+.env*
+*.log

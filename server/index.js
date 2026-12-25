@@ -16,6 +16,14 @@ const {
   restoreCheckpoint,
 } = require('./lib/checkpoints');
 const { getSessionToken, requireLocalAuth } = require('./lib/localAuth');
+const {
+  isPasswordRequired,
+  verifyPassword,
+  isAuthenticated,
+  setAuthCookie,
+  clearAuthCookie,
+  requireCloudAuth,
+} = require('./lib/cloudAuth');
 const { getCachedFxRates, getFxRates, refreshFxRates } = require('./lib/fxRates');
 const { readLocalFileWithPdfSupport } = require('./lib/localFileReader');
 const { registerWorkspaceRoutes } = require('./routes/workspace');
@@ -56,14 +64,24 @@ let activePort = PORT;
 const LOCAL_ORIGIN_RE = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
 const LOCAL_HOST_RE = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
 
+const IS_CLOUD = Boolean(process.env.K_SERVICE || process.env.OPEN_GRAVITY_CLOUD === '1');
+
 app.use((req, res, next) => {
   const host = req.headers.host;
-  if (host && !LOCAL_HOST_RE.test(host)) {
+  if (!IS_CLOUD && host && !LOCAL_HOST_RE.test(host)) {
     return res.status(403).json({ error: 'Forbidden: invalid Host header.' });
   }
   const origin = req.headers.origin;
   if (origin) {
-    if (!LOCAL_ORIGIN_RE.test(origin)) {
+    let allowed = LOCAL_ORIGIN_RE.test(origin);
+    if (!allowed && IS_CLOUD && host) {
+      try {
+        allowed = new URL(origin).host.toLowerCase() === host.toLowerCase();
+      } catch {
+        allowed = false;
+      }
+    }
+    if (!allowed) {
       return res.status(403).json({ error: 'Forbidden: unknown Origin.' });
     }
     res.setHeader('Access-Control-Allow-Origin', origin);
@@ -76,7 +94,40 @@ app.use((req, res, next) => {
 });
 app.use(express.json({ limit: '10mb' }));
 
-// R18: Issue per-session local auth token (protected by Host/Origin checks above)
+// Health & optional Cloud Run personal password gate
+app.get('/api/health', (req, res) => {
+  res.json({ ok: true, mode: IS_CLOUD ? 'cloudrun' : 'local' });
+});
+
+app.get('/api/auth/status', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    required: isPasswordRequired(),
+    authenticated: isAuthenticated(req),
+    mode: IS_CLOUD ? 'cloudrun' : 'local',
+  });
+});
+
+app.post('/api/auth/login', (req, res) => {
+  if (!isPasswordRequired()) {
+    return res.json({ ok: true, authenticated: true });
+  }
+  const password = String(req.body?.password || '');
+  if (!verifyPassword(password)) {
+    return res.status(401).json({ ok: false, error: 'Incorrect password.' });
+  }
+  setAuthCookie(req, res);
+  return res.json({ ok: true, authenticated: true });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  clearAuthCookie(res);
+  res.json({ ok: true });
+});
+
+app.use('/api', requireCloudAuth);
+
+// R18: Issue per-session local auth token (protected by Host/Origin + optional Cloud Auth)
 // and require X-Local-Auth on all mutating /api/* routes.
 app.get('/api/session', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
@@ -1683,10 +1734,11 @@ app.use((err, req, res, _next) => {
 
 function startServer(port = PORT) {
   activePort = port;
+  const host = process.env.HOST || (IS_CLOUD ? '0.0.0.0' : '127.0.0.1');
   refreshFxRates().catch(() => {});
   return new Promise((resolve) => {
-    const srv = app.listen(port, '127.0.0.1', () => {
-      console.log(`Open Gravity server running on http://localhost:${port}`);
+    const srv = app.listen(port, host, () => {
+      console.log(`Open Gravity server running on http://${host}:${port} (${IS_CLOUD ? 'cloud' : 'local'})`);
       // Auto-reconnect REA and saved MCP plugins in the background
       try {
         const s = readStore();
