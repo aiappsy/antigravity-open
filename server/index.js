@@ -221,11 +221,12 @@ const AGENT_TOOLS = [
     type: 'function',
     function: {
       name: 'run_command',
-      description: 'Run a PowerShell command in the active workspace directory',
+      description: 'Run a shell/PowerShell command (timeout up to 3 minutes; supports optional cwd inside any registered project).',
       parameters: {
         type: 'object',
         properties: {
           command: { type: 'string', description: 'Command to execute' },
+          cwd: { type: 'string', description: 'Optional working directory (subfolder or registered project path)' },
         },
         required: ['command'],
       },
@@ -779,18 +780,23 @@ async function executeLocalTool(name, args, workspaceRoot) {
       return `Wrote ${args.content.length} chars to ${args.relativePath}`;
     }
     if (name === 'run_command') {
+      const cmdCwd = args.cwd ? resolveToolPath(workspaceRoot, args.cwd) : workspaceRoot;
       return new Promise((resolve) => {
         exec(
           args.command,
           {
-            cwd: workspaceRoot,
+            cwd: cmdCwd,
             shell: process.platform === 'win32' ? 'powershell.exe' : '/bin/bash',
-            timeout: 20000,
-            maxBuffer: 1024 * 1024,
+            timeout: 180_000,
+            maxBuffer: 8 * 1024 * 1024,
           },
           (err, stdout, stderr) => {
             const out = `${stdout || ''}${stderr ? `\nSTDERR:\n${stderr}` : ''}`.trim();
-            resolve(err ? `Error (exit ${err.code}):\n${out || err.message}` : out || '(Completed with no output)');
+            if (err) {
+              const reason = err.killed ? 'Command timed out after 180s' : `Exit code ${err.code ?? 1}`;
+              return resolve(`${reason}:\n${out || err.message}`);
+            }
+            resolve(`EXIT 0:\n${out || '(Completed with no output)'}`);
           }
         );
       });
@@ -1258,8 +1264,8 @@ function autoDetectReaTarget(text = '') {
   let finalReply = '';
 
   try {
-    // Up to 12 agentic tool loops so multi-step REA workflows can complete
-    const MAX_AGENT_STEPS = 12;
+    // Up to 25 agentic tool loops (still protected by maxTurnCostUsd budget guard)
+    const MAX_AGENT_STEPS = 25;
     for (let step = 0; step < MAX_AGENT_STEPS; step++) {
       const stepCost = estimateCostUsd(activeModel, totalPrompt, totalCompletion);
       const maxCost = Number(store.settings.maxTurnCostUsd);
