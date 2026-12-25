@@ -543,7 +543,7 @@ export default function App() {
       } else if (stateRes.projects?.[0] && !(stateRes.projects || []).some((p) => p.id === activeProjectId)) {
         setActiveProjectId(stateRes.projects[0].id);
       }
-    } catch (e) {
+    } catch {
       setErrorBanner('Could not connect to local Open Gravity server.');
     }
   };
@@ -921,7 +921,7 @@ export default function App() {
           });
           if (!res.ok) {
             const data = await res.json().catch(() => ({}));
-            throw new Error(data.error || 'Kunne ikke sende melding til OpenHands');
+            throw new Error(data.error || 'Could not send message to OpenHands');
           }
         }
 
@@ -939,7 +939,7 @@ export default function App() {
 
         if (!turn.finished) {
           setErrorBanner(
-            'OpenHands er ikke ferdig etter 3 minutter. Svaret under kan være ufullstendig. Send en ny melding for å fortsette samtalen.'
+            'OpenHands did not finish within 3 minutes. The answer below may be incomplete. Send a new message to continue.'
           );
         }
       } catch (err) {
@@ -1903,7 +1903,7 @@ export default function App() {
                   ) : (
                     <div className="flex items-center gap-2 text-xs text-neutral-400">
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      <span>Agenten jobber ({activeModelObj.name})...</span>
+                      <span>Working ({activeModelObj.name})...</span>
                     </div>
                   )}
                 </div>

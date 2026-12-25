@@ -550,18 +550,21 @@ async function executeDeployTool(fnName, args, workspaceRoot, projectId) {
       });
       const store = readStore();
       const norm = path.resolve(cloned.path).toLowerCase();
-      if (!store.projects.some((p) => path.resolve(p.path || '').toLowerCase() === norm)) {
-        store.projects.unshift({
+      let projRecord = store.projects.find((p) => path.resolve(p.path || '').toLowerCase() === norm);
+      if (!projRecord) {
+        projRecord = {
           id: `proj_${Date.now()}`,
           name: cloned.name,
           path: cloned.path,
           createdAt: Date.now(),
-        });
-        writeStore(store);
+        };
+        store.projects.unshift(projRecord);
       }
+      store.ui = { ...(store.ui || {}), activeProjectId: projRecord.id };
+      writeStore(store);
       return cloned.alreadyExists
-        ? `Repository already exists locally at ${cloned.path} (added to Open Gravity projects).`
-        : `CLONED SUCCEEDED: ${args.repo} -> ${cloned.path} (registered as project "${cloned.name}").`;
+        ? `Repository already exists locally at ${cloned.path} (active project: "${projRecord.name}").`
+        : `CLONED SUCCEEDED: ${args.repo} -> ${cloned.path} (active project switched to "${projRecord.name}").`;
     }
     if (fnName === 'github_status_and_pull') {
       const st = await githubTools.getRepoStatusAndPull(runCli, resolveTarget(), { pull: args.pull === true });
@@ -781,11 +784,19 @@ async function executeLocalTool(name, args, workspaceRoot) {
     }
     if (name === 'run_command') {
       const cmdCwd = args.cwd ? resolveToolPath(workspaceRoot, args.cwd) : workspaceRoot;
+      const env = { ...process.env };
+      if (process.platform === 'win32' && fs.existsSync('C:\\Program Files\\nodejs')) {
+        const curPath = env.Path || env.PATH || '';
+        if (!curPath.toLowerCase().includes('c:\\program files\\nodejs')) {
+          env.Path = `C:\\Program Files\\nodejs;${curPath}`;
+        }
+      }
       return new Promise((resolve) => {
         exec(
           args.command,
           {
             cwd: cmdCwd,
+            env,
             shell: process.platform === 'win32' ? 'powershell.exe' : '/bin/bash',
             timeout: 180_000,
             maxBuffer: 8 * 1024 * 1024,
@@ -990,7 +1001,7 @@ function selectModelForTask(message = '', store) {
   };
 }
 
-function suggestNextSteps(message = '', finalReply = '', toolSteps = [], savedProject = null) {
+function suggestNextSteps(_message = '', finalReply = '', toolSteps = [], savedProject = null) {
   const toolNames = toolSteps.map((t) => t.name || '');
   const usedRea = toolNames.some((n) => n.startsWith('rea__'));
   const usedTreg = toolNames.some((n) => n.startsWith('treg__'));
@@ -1120,7 +1131,7 @@ app.post('/api/chat', validateBody(chatSchema), async (req, res) => {
   const routing = useAutoModel ? selectModelForTask(message, store) : null;
   const activeModel = routing ? routing.model : model || store.settings.defaultModel;
   const project = store.projects.find((p) => p.id === projectId) || store.projects[0];
-  const workspaceRoot = project?.path || store.settings.workspacePath || DEFAULT_WORKSPACE;
+  let workspaceRoot = project?.path || store.settings.workspacePath || DEFAULT_WORKSPACE;
 
   // R20: Auto-checkpoint the workspace before each agent turn so any bad edit can be undone
   await createCheckpoint(workspaceRoot, message || 'agent turn');
@@ -1303,7 +1314,7 @@ function autoDetectReaTarget(text = '') {
 
       const data = await response.json();
       if (!response.ok) {
-        throw new Error(data.error?.message || `OpenRouter svarte med ${response.status}`);
+        throw new Error(data.error?.message || `OpenRouter responded with HTTP ${response.status}`);
       }
 
       if (data.usage) {
@@ -1312,7 +1323,7 @@ function autoDetectReaTarget(text = '') {
       }
 
       const choice = data.choices?.[0]?.message;
-      if (!choice) throw new Error('Tomt svar fra modellen');
+      if (!choice) throw new Error('Empty response from model');
 
       if (choice.tool_calls && choice.tool_calls.length > 0) {
         llmMessages.push(choice);
@@ -1362,6 +1373,14 @@ function autoDetectReaTarget(text = '') {
                 : 'Deployment action was not approved by the user.';
             } else {
               result = await executeDeployTool(fnName, parsedArgs, workspaceRoot, project?.id);
+            }
+            // If github_clone_repo succeeded, switch workspaceRoot immediately for the rest of this turn
+            if (fnName === 'github_clone_repo' && typeof result === 'string' && !result.includes('FAILED')) {
+              const refreshed = readStore();
+              const activeP = refreshed.projects.find((p) => p.id === refreshed.ui?.activeProjectId);
+              if (activeP?.path && fs.existsSync(activeP.path)) {
+                workspaceRoot = activeP.path;
+              }
             }
           } else if ((fnName === 'run_command' || fnName === 'read_local_file') && store.settings.approvalMode === 'ask') {
             const approved = await requestApproval(sendEvent, fnName, parsedArgs, (id) => myApprovals.add(id));
