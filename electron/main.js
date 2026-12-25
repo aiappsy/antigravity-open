@@ -53,7 +53,7 @@ function findFreePort(startPort = 3457) {
     tester.once('listening', () => {
       tester.close(() => resolve(startPort));
     });
-    tester.listen(startPort);
+    tester.listen(startPort, '127.0.0.1');
   });
 }
 
@@ -145,7 +145,18 @@ ipcMain.handle('open-gravity:pick-folder', async () => {
   };
 });
 
-app.whenReady().then(createWindow);
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+  app.whenReady().then(createWindow);
+}
 
 app.on('window-all-closed', () => {
   if (serverInstance) {
