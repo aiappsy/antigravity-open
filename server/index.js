@@ -1127,9 +1127,6 @@ app.post('/api/chat', validateBody(chatSchema), async (req, res) => {
     return res.status(400).json({ error: 'Add your OpenRouter API key in Settings first.' });
   }
 
-  const useAutoModel = autoModel !== undefined ? Boolean(autoModel) : store.settings.autoModel !== false;
-  const routing = useAutoModel ? selectModelForTask(message, store) : null;
-  const activeModel = routing ? routing.model : model || store.settings.defaultModel;
   const project = store.projects.find((p) => p.id === projectId) || store.projects[0];
   let workspaceRoot = project?.path || store.settings.workspacePath || DEFAULT_WORKSPACE;
 
@@ -1137,6 +1134,29 @@ app.post('/api/chat', validateBody(chatSchema), async (req, res) => {
   await createCheckpoint(workspaceRoot, message || 'agent turn');
 
   let conv = store.conversations.find((c) => c.id === conversationId);
+
+  const isContinuation =
+    Boolean(conv?.model && conv.messages.length >= 2) &&
+    (/^\s*(continue|proceed|go ahead|keep going|do it|yes|ok|okay|next|fix it|finish|carry on|pls|please|fortsett|kjør på|gjør det)[\s!.,?a-z]*$/i.test(
+      String(message || '').trim()
+    ) ||
+      String(message || '').trim().length <= 32);
+
+  const useAutoModel = autoModel !== undefined ? Boolean(autoModel) : store.settings.autoModel !== false;
+  let routing = null;
+  let activeModel;
+  if (useAutoModel && isContinuation) {
+    activeModel = conv.model;
+    routing = {
+      model: conv.model,
+      stage: 'continue',
+      reason: 'Keeping active model to preserve task continuity',
+    };
+  } else {
+    routing = useAutoModel ? selectModelForTask(message, store) : null;
+    activeModel = routing ? routing.model : model || conv?.model || store.settings.defaultModel;
+  }
+
   if (!conv) {
     conv = {
       id: conversationId || `conv_${Date.now()}`,
@@ -1198,7 +1218,11 @@ function autoDetectReaTarget(text = '') {
   const s = String(text);
   const urlMatch = s.match(/https?:\/\/[^\s"'<>]+/i);
   if (urlMatch) {
-    return { category: 'web', targetUrl: urlMatch[0], reason: 'detected URL' };
+    const u = urlMatch[0];
+    // Never treat Git repos or cloud consoles as REA web reverse-engineering targets
+    if (!/(github\.com|gitlab\.com|bitbucket\.org|console\.firebase\.google\.com|console\.cloud\.google\.com|\.git\b)/i.test(u)) {
+      return { category: 'web', targetUrl: u, reason: 'detected URL' };
+    }
   }
   if (/\.apk\b|\bandroid\b|\bapks?\b/i.test(s)) {
     return { category: 'android', targetUrl: null, reason: 'detected Android/APK target' };
@@ -1261,12 +1285,54 @@ function autoDetectReaTarget(text = '') {
     ...mcpRegistry.getOpenAiToolDefinitions(),
   ];
 
+  // Build compact workspace snapshot so the model always knows what project & files it is in
+  let topLevelListing = '';
+  try {
+    if (fs.existsSync(workspaceRoot)) {
+      topLevelListing = fs
+        .readdirSync(workspaceRoot, { withFileTypes: true })
+        .filter((e) => e.name !== 'node_modules' && e.name !== '.git')
+        .slice(0, 30)
+        .map((e) => (e.isDirectory() ? `${e.name}/` : e.name))
+        .join(', ');
+    }
+  } catch {
+    topLevelListing = '';
+  }
+
+  // Preserve compact tool-execution memory across turns & cap history window to avoid context overflow
+  const recentMessages = conv.messages.slice(-24);
+  const formatHistoryMessage = (m) => {
+    let text = String(m.content || '');
+    if (m.role === 'assistant' && Array.isArray(m.tools) && m.tools.length > 0) {
+      const summary = m.tools
+        .slice(-12)
+        .map((t) => {
+          const argHint =
+            t.args?.relativePath ||
+            t.args?.filePath ||
+            t.args?.command ||
+            t.args?.repo ||
+            t.args?.subpath ||
+            t.args?.query ||
+            '';
+          const resSnippet = String(t.result || '')
+            .replace(/\s+/g, ' ')
+            .slice(0, 180);
+          return `- ${t.name}(${String(argHint).slice(0, 80)}): ${resSnippet}`;
+        })
+        .join('\n');
+      text = `${text}\n\n[Completed tool calls in this turn — already executed on disk:\n${summary}]`;
+    }
+    return { role: m.role, content: text };
+  };
+
   const llmMessages = [
     {
       role: 'system',
-      content: `${store.customizations.globalRules || ''}${APP_ARCHITECT_PLAYBOOK}${reaSkillSuffix}${tregSkillSuffix}\n\nIMPORTANT: You run locally inside Open Gravity on the user's computer and DO have direct access to their local filesystem via tools: \`read_file\` (inside workspace: ${workspaceRoot}), \`read_local_file\` (ANY explicit absolute path on the user's machine, including PDFs — extracts text automatically), \`write_file\`, \`edit_file\`, \`grep_search\`, and \`run_command\`. NEVER say you cannot access local files or ask the user to upload a file when they give you a path — call \`read_local_file\` immediately! Current recommended strategy for this message: **${strategy.label}** (${strategy.reason}).${strategy.missing?.length ? ` Missing connections: ${strategy.missing.join('; ')}.` : ''} Use tools directly when asked to read, edit, run commands, push to/interact with GitHub (\`github_list_repos\`, \`github_clone_repo\`, \`github_status_and_pull\`, \`github_push\`, \`github_issues_and_prs\`), or deploy (\`firebase_list_projects\`, \`firebase_list_sites\`, \`firebase_create_project\`, \`firebase_deploy_isolated\`, \`firebase_deploy_backend\`, \`vercel_deploy\`). Deploy tools accept a subfolder, "." for the active project root, or an ABSOLUTE local path.\n\nFIREBASE DEPLOY WORKFLOW: 1) \`firebase_list_projects\` to get real IDs. 2) For apps with their own Auth/Firestore/Storage/RTDB rules, recommend a DEDICATED project (\`firebase_create_project\`) so rules never affect other apps; otherwise use \`firebase_list_sites\` and pick a new unique site ID. 3) \`firebase_deploy_backend\` for rules/indexes (project-wide — only on dedicated projects or with explicit user consent). 4) \`firebase_deploy_isolated\` builds (Next.js static export, Vite, monorepos) and deploys only the dedicated Hosting site. Report the exact URL the tool returned. If a tool FAILED, say so and show the error.\n\nSTRICT TOOL HONESTY (NEVER VIOLATE): NEVER claim you ran a command, pushed to GitHub, deployed Firebase rules, deployed Hosting, edited a file, or that an app/URL is live unless a tool actually ran and returned success in THIS turn. NEVER write fake "Running: ..." logs or placeholder URLs like \`https://YOUR_FIREBASE_PROJECT_ID.web.app\`. If you need a Firebase project ID or site ID, call \`firebase_list_projects\` and \`firebase_list_sites\` first (never overwrite existing/default sites). Finish with one short natural suggestion for the next step.`,
+      content: `${store.customizations.globalRules || ''}${APP_ARCHITECT_PLAYBOOK}${reaSkillSuffix}${tregSkillSuffix}\n\nACTIVE WORKSPACE: Project "${project?.name || 'workspace'}" at \`${workspaceRoot}\`${topLevelListing ? ` (top-level: ${topLevelListing})` : ''}.\n\nIMPORTANT: You run locally inside Open Gravity on the user's computer and DO have direct access to their local filesystem via tools: \`read_file\` (inside workspace or any registered project), \`read_local_file\` (ANY explicit absolute path on the user's machine, including PDFs — extracts text automatically), \`write_file\`, \`edit_file\`, \`grep_search\`, and \`run_command\` (3-minute timeout, supports optional \`cwd\`). NEVER say you cannot access local files or ask the user to upload a file when they give you a path — call \`read_local_file\` immediately! Current recommended strategy for this message: **${strategy.label}** (${strategy.reason}).${strategy.missing?.length ? ` Missing connections: ${strategy.missing.join('; ')}.` : ''} Use tools directly when asked to read, edit, run commands, push to/interact with GitHub (\`github_list_repos\`, \`github_clone_repo\`, \`github_status_and_pull\`, \`github_push\`, \`github_issues_and_prs\`), or deploy (\`firebase_list_projects\`, \`firebase_list_sites\`, \`firebase_create_project\`, \`firebase_deploy_isolated\`, \`firebase_deploy_backend\`, \`vercel_deploy\`). Deploy tools accept a subfolder, "." for the active project root, or an ABSOLUTE local path.\n\nFIREBASE DEPLOY WORKFLOW: 1) \`firebase_list_projects\` to get real IDs. 2) For apps with their own Auth/Firestore/Storage/RTDB rules, recommend a DEDICATED project (\`firebase_create_project\`) so rules never affect other apps; otherwise use \`firebase_list_sites\` and pick a new unique site ID. 3) \`firebase_deploy_backend\` for rules/indexes (project-wide — only on dedicated projects or with explicit user consent). 4) \`firebase_deploy_isolated\` builds (Next.js static export, Vite, monorepos) and deploys only the dedicated Hosting site. Report the exact URL the tool returned. If a tool FAILED, say so and show the error.\n\nSTRICT TOOL HONESTY (NEVER VIOLATE): NEVER claim you ran a command, pushed to GitHub, deployed Firebase rules, deployed Hosting, edited a file, or that an app/URL is live unless a tool actually ran and returned success in THIS turn. NEVER write fake "Running: ..." logs or placeholder URLs like \`https://YOUR_FIREBASE_PROJECT_ID.web.app\`. If you need a Firebase project ID or site ID, call \`firebase_list_projects\` and \`firebase_list_sites\` first (never overwrite existing/default sites). Finish with one short natural suggestion for the next step.`,
     },
-    ...conv.messages.map((m) => ({ role: m.role, content: m.content })),
+    ...recentMessages.map(formatHistoryMessage),
   ];
 
   let totalPrompt = 0;
@@ -1535,6 +1601,27 @@ function autoDetectReaTarget(text = '') {
       routeReason: routing?.reason || null,
     });
   } catch (err) {
+    // Preserve partial tool work so the next "continue" knows exactly what already ran
+    if (toolSteps.length > 0) {
+      try {
+        const errStore = readStore();
+        const targetConv = errStore.conversations.find((c) => c.id === conv.id);
+        if (targetConv) {
+          targetConv.messages.push({
+            id: `msg_${Date.now()}_a`,
+            role: 'assistant',
+            content: `Turn interrupted after ${toolSteps.length} tool call(s): ${err.message}`,
+            tools: toolSteps,
+            model: activeModel,
+            timestamp: Date.now(),
+          });
+          targetConv.updatedAt = Date.now();
+          writeStore(errStore);
+        }
+      } catch (saveErr) {
+        console.warn('[server/index.js] Could not persist partial tool steps:', saveErr?.message || saveErr);
+      }
+    }
     sendEvent('error', { message: err.message });
   } finally {
     res.end();
