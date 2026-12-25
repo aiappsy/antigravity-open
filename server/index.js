@@ -470,6 +470,50 @@ function safeResolve(workspaceRoot, relativePath = '') {
   return resolved;
 }
 
+// Resolves a tool path against the active workspace first, and falls back to any
+// registered project in store.projects (or DEFAULT_WORKSPACE) so cloning or inspecting
+// another registered project in the same conversation works seamlessly while still
+// blocking access outside registered workspaces (e.g. data/store.json or OS dirs).
+function resolveToolPath(workspaceRoot, rawPath = '') {
+  try {
+    return safeResolve(workspaceRoot, rawPath);
+  } catch (primaryErr) {
+    const input = String(rawPath || '').trim();
+    if (!input) throw primaryErr;
+    const store = readStore();
+    const allowedRoots = [
+      DEFAULT_WORKSPACE,
+      ...(Array.isArray(store.projects) ? store.projects.map((p) => p.path).filter(Boolean) : []),
+    ];
+    if (path.isAbsolute(input)) {
+      const candidate = path.resolve(input);
+      for (const r of allowedRoots) {
+        const root = path.resolve(r);
+        const rel = path.relative(root, candidate);
+        if (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) {
+          return candidate;
+        }
+      }
+    } else {
+      const firstSeg = input.split(/[\\/]/)[0].toLowerCase();
+      const matchedProj = (store.projects || []).find((p) => (p.name || '').toLowerCase() === firstSeg);
+      if (matchedProj?.path) {
+        const rest = input.slice(firstSeg.length).replace(/^[\\/]+/, '');
+        return safeResolve(matchedProj.path, rest);
+      }
+      // Also allow workspace/<folder>/... relative to DEFAULT_WORKSPACE
+      const cleaned = input.replace(/^workspace[\\/]/i, '');
+      try {
+        const cand = safeResolve(DEFAULT_WORKSPACE, cleaned);
+        if (fs.existsSync(cand) || fs.existsSync(path.dirname(cand))) return cand;
+      } catch {
+        /* ignore */
+      }
+    }
+    throw primaryErr;
+  }
+}
+
 const DEPLOY_TOOL_NAMES = [
   'github_list_repos',
   'github_clone_repo',
@@ -664,93 +708,97 @@ async function runParallelSubagents(tasks = [], store) {
 }
 
 async function executeLocalTool(name, args, workspaceRoot) {
-  if (name === 'edit_file') {
-    const targetPath = safeResolve(workspaceRoot, args.relativePath);
-    if (!fs.existsSync(targetPath)) return `File not found: ${args.relativePath}`;
-    const current = fs.readFileSync(targetPath, 'utf8');
-    if (!current.includes(args.target)) {
-      return `Target text not found in ${args.relativePath}. Read the file first and match exact text.`;
+  try {
+    if (name === 'edit_file') {
+      const targetPath = resolveToolPath(workspaceRoot, args.relativePath);
+      if (!fs.existsSync(targetPath)) return `File not found: ${args.relativePath}`;
+      const current = fs.readFileSync(targetPath, 'utf8');
+      if (!current.includes(args.target)) {
+        return `Target text not found in ${args.relativePath}. Read the file first and match exact text.`;
+      }
+      const updated = current.replace(args.target, args.replacement);
+      fs.writeFileSync(targetPath, updated, 'utf8');
+      return buildCompactDiff(args.relativePath, args.target, args.replacement);
     }
-    const updated = current.replace(args.target, args.replacement);
-    fs.writeFileSync(targetPath, updated, 'utf8');
-    return buildCompactDiff(args.relativePath, args.target, args.replacement);
-  }
-  if (name === 'grep_search') {
-    const startDir = safeResolve(workspaceRoot, args.subpath || '');
-    if (!fs.existsSync(startDir)) return `Folder not found: ${args.subpath || '.'}`;
-    const needle = String(args.query || '').toLowerCase();
-    const hits = [];
-    const walk = (dir, depth = 0) => {
-      if (depth > 8 || hits.length >= 60) return;
-      let entries = [];
-      try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      for (const e of entries) {
-        if (hits.length >= 60) return;
-        if (e.name === 'node_modules' || e.name === '.git' || e.name === 'dist') continue;
-        const full = path.join(dir, e.name);
-        if (e.isDirectory()) {
-          walk(full, depth + 1);
-        } else {
-          try {
-            const stat = fs.statSync(full);
-            if (stat.size > 400_000) continue;
-            const lines = fs.readFileSync(full, 'utf8').split('\n');
-            for (let i = 0; i < lines.length; i++) {
-              if (lines[i].toLowerCase().includes(needle)) {
-                const rel = path.relative(workspaceRoot, full).replace(/\\/g, '/');
-                hits.push(`${rel}:${i + 1}: ${lines[i].trim().slice(0, 140)}`);
-                if (hits.length >= 60) return;
+    if (name === 'grep_search') {
+      const startDir = resolveToolPath(workspaceRoot, args.subpath || '');
+      if (!fs.existsSync(startDir)) return `Folder not found: ${args.subpath || '.'}`;
+      const needle = String(args.query || '').toLowerCase();
+      const hits = [];
+      const walk = (dir, depth = 0) => {
+        if (depth > 8 || hits.length >= 60) return;
+        let entries = [];
+        try {
+          entries = fs.readdirSync(dir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        for (const e of entries) {
+          if (hits.length >= 60) return;
+          if (e.name === 'node_modules' || e.name === '.git' || e.name === 'dist') continue;
+          const full = path.join(dir, e.name);
+          if (e.isDirectory()) {
+            walk(full, depth + 1);
+          } else {
+            try {
+              const stat = fs.statSync(full);
+              if (stat.size > 400_000) continue;
+              const lines = fs.readFileSync(full, 'utf8').split('\n');
+              for (let i = 0; i < lines.length; i++) {
+                if (lines[i].toLowerCase().includes(needle)) {
+                  const rel = path.relative(startDir, full).replace(/\\/g, '/');
+                  hits.push(`${rel}:${i + 1}: ${lines[i].trim().slice(0, 140)}`);
+                  if (hits.length >= 60) return;
+                }
               }
-            }
-          } catch (err) { console.warn('[server/index.js]', err?.message || err); }
+            } catch (err) { console.warn('[server/index.js]', err?.message || err); }
+          }
         }
-      }
-    };
-    walk(startDir, 0);
-    return hits.length ? hits.join('\n') : `No matches for "${args.query}".`;
+      };
+      walk(startDir, 0);
+      return hits.length ? hits.join('\n') : `No matches for "${args.query}".`;
+    }
+    if (name === 'list_files') {
+      const dir = resolveToolPath(workspaceRoot, args.subpath || '');
+      if (!fs.existsSync(dir)) return `Directory not found: ${args.subpath || '.'}`;
+      const entries = fs.readdirSync(dir, { withFileTypes: true }).slice(0, 100);
+      return entries.map((e) => `${e.isDirectory() ? '[DIR] ' : '[FILE] '}${e.name}`).join('\n') || '(Empty folder)';
+    }
+    if (name === 'read_file') {
+      const target = resolveToolPath(workspaceRoot, args.relativePath);
+      if (!fs.existsSync(target)) return `File not found: ${args.relativePath}`;
+      return readLocalFileWithPdfSupport(target, 20_000);
+    }
+    if (name === 'read_local_file') {
+      return readLocalFileWithPdfSupport(args.filePath, 24_000);
+    }
+    if (name === 'write_file') {
+      const target = resolveToolPath(workspaceRoot, args.relativePath);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, args.content, 'utf8');
+      return `Wrote ${args.content.length} chars to ${args.relativePath}`;
+    }
+    if (name === 'run_command') {
+      return new Promise((resolve) => {
+        exec(
+          args.command,
+          {
+            cwd: workspaceRoot,
+            shell: process.platform === 'win32' ? 'powershell.exe' : '/bin/bash',
+            timeout: 20000,
+            maxBuffer: 1024 * 1024,
+          },
+          (err, stdout, stderr) => {
+            const out = `${stdout || ''}${stderr ? `\nSTDERR:\n${stderr}` : ''}`.trim();
+            resolve(err ? `Error (exit ${err.code}):\n${out || err.message}` : out || '(Completed with no output)');
+          }
+        );
+      });
+    }
+    return `Unknown tool: ${name}`;
+  } catch (err) {
+    return `Tool error (${name}): ${err.message}`;
   }
-  if (name === 'list_files') {
-    const dir = safeResolve(workspaceRoot, args.subpath || '');
-    if (!fs.existsSync(dir)) return `Directory not found: ${args.subpath || '.'}`;
-    const entries = fs.readdirSync(dir, { withFileTypes: true }).slice(0, 100);
-    return entries.map((e) => `${e.isDirectory() ? '[DIR] ' : '[FILE] '}${e.name}`).join('\n') || '(Tom mappe)';
-  }
-  if (name === 'read_file') {
-    const target = safeResolve(workspaceRoot, args.relativePath);
-    if (!fs.existsSync(target)) return `File not found: ${args.relativePath}`;
-    return readLocalFileWithPdfSupport(target, 20_000);
-  }
-  if (name === 'read_local_file') {
-    return readLocalFileWithPdfSupport(args.filePath, 24_000);
-  }
-  if (name === 'write_file') {
-    const target = safeResolve(workspaceRoot, args.relativePath);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, args.content, 'utf8');
-    return `Skrev ${args.content.length} tegn til ${args.relativePath}`;
-  }
-  if (name === 'run_command') {
-    return new Promise((resolve) => {
-      exec(
-        args.command,
-        {
-          cwd: workspaceRoot,
-          shell: process.platform === 'win32' ? 'powershell.exe' : '/bin/bash',
-          timeout: 20000,
-          maxBuffer: 1024 * 1024,
-        },
-        (err, stdout, stderr) => {
-          const out = `${stdout || ''}${stderr ? `\nSTDERR:\n${stderr}` : ''}`.trim();
-          resolve(err ? `Error (exit ${err.code}):\n${out || err.message}` : out || '(Completed with no output)');
-        }
-      );
-    });
-  }
-  return `Unknown tool: ${name}`;
 }
 
 function estimateCostUsd(modelId, promptTokens, completionTokens) {
