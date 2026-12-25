@@ -143,3 +143,47 @@ test('POST /api/test-key accepts openRouterApiKey field without Zod stripping it
   // Must NOT return "No OpenRouter API key provided." — it reached OpenRouter and failed auth
   assert.notEqual(data.error, 'No OpenRouter API key provided.');
 });
+
+test('Projects & UI state endpoints validate folders, persist selection, and clean up', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const tmpDir = path.join(os.tmpdir(), `og-proj-test-${Date.now()}`);
+  const headers = { 'Content-Type': 'application/json', 'X-Local-Auth': sessionToken };
+
+  // Missing folder without createIfMissing returns 400
+  const missing = await fetch(`${baseUrl}/api/projects`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ name: 'tmp-test-proj', path: tmpDir }),
+  });
+  assert.equal(missing.status, 400);
+
+  // With createIfMissing: true it creates & persists activeProjectId
+  const createdRes = await fetch(`${baseUrl}/api/projects`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ name: 'tmp-test-proj', path: tmpDir, createIfMissing: true }),
+  });
+  assert.equal(createdRes.status, 200);
+  const created = await createdRes.json();
+  assert.ok(created.id);
+
+  // Persist UI state
+  const uiRes = await fetch(`${baseUrl}/api/ui-state`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ activeProjectId: created.id, activeConversationId: null }),
+  });
+  assert.equal(uiRes.status, 200);
+  const uiData = await uiRes.json();
+  assert.equal(uiData.ui.activeProjectId, created.id);
+
+  // Clean up test project & temp folder
+  const delRes = await fetch(`${baseUrl}/api/projects/${created.id}`, {
+    method: 'DELETE',
+    headers,
+  });
+  assert.equal(delRes.status, 200);
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});

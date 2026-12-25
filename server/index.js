@@ -944,6 +944,11 @@ app.post('/api/chat', validateBody(chatSchema), async (req, res) => {
   });
   conv.model = activeModel;
   conv.updatedAt = Date.now();
+  store.ui = {
+    ...(store.ui || {}),
+    activeProjectId: conv.projectId || store.ui?.activeProjectId || 'default-workspace',
+    activeConversationId: conv.id,
+  };
   writeStore(store);
 
   // Set up SSE

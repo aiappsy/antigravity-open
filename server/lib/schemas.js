@@ -33,7 +33,13 @@ const customizationsSchema = z
 
 const projectCreateSchema = z.object({
   name: z.string().trim().min(1, 'Project name is required').max(120),
-  path: z.string().trim().max(1024).optional(),
+  path: z.string().trim().min(1, 'Local folder path is required').max(1024),
+  createIfMissing: z.boolean().optional(),
+});
+
+const uiStateSchema = z.object({
+  activeProjectId: z.string().max(128).optional().nullable(),
+  activeConversationId: z.string().max(128).optional().nullable(),
 });
 
 const modelIdSchema = z.object({
@@ -195,6 +201,7 @@ module.exports = {
   settingsSchema,
   customizationsSchema,
   projectCreateSchema,
+  uiStateSchema,
   modelIdSchema,
   modelRecommendSchema,
   testKeySchema,

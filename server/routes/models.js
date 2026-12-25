@@ -1,8 +1,11 @@
+const fs = require('fs');
+const path = require('path');
 const {
   validateBody,
   settingsSchema,
   customizationsSchema,
   projectCreateSchema,
+  uiStateSchema,
   modelIdSchema,
   modelRecommendSchema,
   testKeySchema,
@@ -116,17 +119,86 @@ function registerCoreAndModelRoutes(app, deps) {
 
   app.post('/api/projects', validateBody(projectCreateSchema), (req, res) => {
     const store = readStore();
-    const { name, path: projPath } = req.body || {};
-    if (!name || !projPath) return res.status(400).json({ error: 'Name and path required' });
+    const { name, path: rawPath, createIfMissing } = req.body || {};
+    if (!name || !rawPath) return res.status(400).json({ error: 'Name and local path are required.' });
+    const resolvedPath = path.resolve(String(rawPath).trim());
+    if (!fs.existsSync(resolvedPath)) {
+      if (createIfMissing) {
+        try {
+          fs.mkdirSync(resolvedPath, { recursive: true });
+        } catch (err) {
+          return res.status(400).json({ error: `Could not create folder: ${err.message}` });
+        }
+      } else {
+        return res.status(400).json({
+          error: `Folder not found: ${resolvedPath}`,
+          code: 'FOLDER_NOT_FOUND',
+        });
+      }
+    } else if (!fs.statSync(resolvedPath).isDirectory()) {
+      return res.status(400).json({ error: `Path is a file, not a folder: ${resolvedPath}` });
+    }
+
+    const norm = resolvedPath.toLowerCase();
+    const existing = store.projects.find((p) => path.resolve(p.path || '').toLowerCase() === norm);
+    if (existing) {
+      store.ui = { ...(store.ui || {}), activeProjectId: existing.id };
+      writeStore(store);
+      return res.json(existing);
+    }
+
     const project = {
       id: `proj_${Date.now()}`,
-      name,
-      path: projPath,
+      name: String(name).trim(),
+      path: resolvedPath,
       createdAt: Date.now(),
     };
     store.projects.unshift(project);
+    store.ui = { ...(store.ui || {}), activeProjectId: project.id, activeConversationId: null };
     writeStore(store);
     res.json(project);
+  });
+
+  app.delete('/api/projects/:id', (req, res) => {
+    const store = readStore();
+    const id = req.params.id;
+    if (id === 'default-workspace' || store.projects.length <= 1) {
+      return res.status(400).json({ error: 'Cannot remove the default workspace.' });
+    }
+    const before = store.projects.length;
+    store.projects = store.projects.filter((p) => p.id !== id);
+    if (store.projects.length === before) {
+      return res.status(404).json({ error: 'Project not found.' });
+    }
+    if (store.ui?.activeProjectId === id) {
+      store.ui.activeProjectId = store.projects[0]?.id || 'default-workspace';
+      store.ui.activeConversationId = null;
+    }
+    writeStore(store);
+    res.json({ ok: true, activeProjectId: store.ui?.activeProjectId || store.projects[0]?.id });
+  });
+
+  app.post('/api/ui-state', validateBody(uiStateSchema), (req, res) => {
+    const store = readStore();
+    const nextUi = { ...(store.ui || {}) };
+    if (req.body.activeProjectId !== undefined) {
+      const validProj = store.projects.find((p) => p.id === req.body.activeProjectId);
+      if (validProj) nextUi.activeProjectId = validProj.id;
+    }
+    if (req.body.activeConversationId !== undefined) {
+      if (req.body.activeConversationId === null) {
+        nextUi.activeConversationId = null;
+      } else {
+        const validConv = store.conversations.find((c) => c.id === req.body.activeConversationId);
+        if (validConv) {
+          nextUi.activeConversationId = validConv.id;
+          if (validConv.projectId) nextUi.activeProjectId = validConv.projectId;
+        }
+      }
+    }
+    store.ui = nextUi;
+    writeStore(store);
+    res.json({ ok: true, ui: store.ui });
   });
 
   app.delete('/api/conversations/:id', (req, res) => {

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell, safeStorage } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, shell, safeStorage } = require('electron');
 const path = require('path');
 const net = require('net');
 
@@ -130,6 +130,19 @@ ipcMain.handle('open-gravity:open-external', async (_event, url) => {
   if (!isAllowedHttpUrl(url)) return false;
   await shell.openExternal(url);
   return true;
+});
+
+ipcMain.handle('open-gravity:pick-folder', async () => {
+  const result = await dialog.showOpenDialog(mainWindow || undefined, {
+    title: 'Select Project or Workspace Folder',
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  if (result.canceled || !result.filePaths?.length) return null;
+  const chosenPath = result.filePaths[0];
+  return {
+    path: chosenPath,
+    name: path.basename(chosenPath) || chosenPath,
+  };
 });
 
 app.whenReady().then(createWindow);

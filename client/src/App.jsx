@@ -168,6 +168,9 @@ export default function App() {
   const [usageOpen, setUsageOpen] = useState(false);
   const [customOpen, setCustomOpen] = useState(false);
   const [newProjOpen, setNewProjOpen] = useState(false);
+  const [newProjCreate, setNewProjCreate] = useState(false);
+  const [newProjError, setNewProjError] = useState('');
+  const hydratedUiRef = useRef(false);
   const [advisorOpen, setAdvisorOpen] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
   const [syncTab, setSyncTab] = useState('conversations');
@@ -203,6 +206,65 @@ export default function App() {
       const r = await fetch('/api/treg/status').then((res) => res.json());
       setTregStatus(r);
     } catch {}
+  };
+
+  const persistUiState = (nextProjectId, nextConvId) => {
+    const body = {};
+    if (nextProjectId !== undefined) body.activeProjectId = nextProjectId;
+    if (nextConvId !== undefined) body.activeConversationId = nextConvId;
+    fetch('/api/ui-state', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }).catch(() => {});
+  };
+
+  const selectProject = (projId, { keepConv = false } = {}) => {
+    setActiveProjectId(projId);
+    setErrorBanner('');
+    if (!keepConv) {
+      setActiveConvId(null);
+      persistUiState(projId, null);
+    } else {
+      persistUiState(projId, undefined);
+    }
+    loadSavedApps(projId);
+  };
+
+  const selectConversation = (conv) => {
+    if (!conv) return;
+    const nextProj = conv.projectId || activeProjectId;
+    setActiveConvId(conv.id);
+    if (nextProj && nextProj !== activeProjectId) {
+      setActiveProjectId(nextProj);
+      loadSavedApps(nextProj);
+    }
+    setErrorBanner('');
+    persistUiState(nextProj, conv.id);
+  };
+
+  const handleOpenProjectFolder = async (projectId) => {
+    await fetch('/api/workspace/open', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectId: projectId || activeProjectId }),
+    }).catch(() => {});
+  };
+
+  const handleDeleteProject = async (projId, e) => {
+    e.stopPropagation();
+    const res = await fetch(`/api/projects/${encodeURIComponent(projId)}`, { method: 'DELETE' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setErrorBanner(data.error || 'Could not remove project.');
+      return;
+    }
+    if (activeProjectId === projId && data.activeProjectId) {
+      setActiveProjectId(data.activeProjectId);
+      setActiveConvId(null);
+      loadSavedApps(data.activeProjectId);
+    }
+    await loadState();
   };
 
   const loadSavedApps = async (projId) => {
@@ -403,7 +465,7 @@ export default function App() {
     }).then((res) => res.json());
     if (r.ok && r.project) {
       await loadState();
-      setActiveProjectId(r.project.id);
+      selectProject(r.project.id);
       setSyncNotice(`Connected to project "${proj.name}" — both apps now share this folder!`);
     }
   };
@@ -447,11 +509,23 @@ export default function App() {
       setApprovalMode(stateRes.settings?.approvalMode || 'ask');
       setOhUrlInput(stateRes.settings?.openHandsUrl || 'http://localhost:3000');
       setGlobalRulesInput(stateRes.customizations?.globalRules || '');
-      if (stateRes.projects?.[0] && !activeProjectId) {
+      if (!hydratedUiRef.current) {
+        hydratedUiRef.current = true;
+        const savedProjId = stateRes.ui?.activeProjectId;
+        const validProj = (stateRes.projects || []).find((p) => p.id === savedProjId) || stateRes.projects?.[0];
+        if (validProj) {
+          setActiveProjectId(validProj.id);
+          loadSavedApps(validProj.id);
+        }
+        const savedConvId = stateRes.ui?.activeConversationId;
+        if (savedConvId && (stateRes.conversations || []).some((c) => c.id === savedConvId)) {
+          setActiveConvId(savedConvId);
+        }
+      } else if (stateRes.projects?.[0] && !(stateRes.projects || []).some((p) => p.id === activeProjectId)) {
         setActiveProjectId(stateRes.projects[0].id);
       }
     } catch (e) {
-      setErrorBanner('Kunne ikke kontakte lokal bridge-server (port 3456).');
+      setErrorBanner('Could not connect to local Open Gravity server.');
     }
   };
 
@@ -561,6 +635,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (activeProjectId) {
+      loadSavedApps(activeProjectId);
+    }
+  }, [activeProjectId]);
+
+  useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [activeConvId, appState?.conversations, streamingMsg]);
 
@@ -574,6 +654,13 @@ export default function App() {
     return () => document.removeEventListener('mousedown', handler);
   }, []);
 
+  const activeProject =
+    (appState?.projects || []).find((p) => p.id === activeProjectId) ||
+    appState?.projects?.[0] ||
+    { id: 'default-workspace', name: 'workspace', path: '' };
+  const activeProjectConvs = (appState?.conversations || []).filter(
+    (c) => c.projectId === activeProject.id
+  );
   const activeConv = appState?.conversations?.find((c) => c.id === activeConvId) || null;
   const activeModelObj = models.find((m) => m.id === selectedModel) || {
     id: selectedModel,
@@ -625,17 +712,36 @@ export default function App() {
 
   const handleAddProject = async (e) => {
     e.preventDefault();
-    if (!newProjName.trim() || !newProjPath.trim()) return;
-    const proj = await fetch('/api/projects', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: newProjName.trim(), path: newProjPath.trim() }),
-    }).then((r) => r.json());
-    setNewProjName('');
-    setNewProjPath('');
-    setNewProjOpen(false);
-    setActiveProjectId(proj.id);
-    await loadState();
+    setNewProjError('');
+    if (!newProjName.trim() || !newProjPath.trim()) {
+      setNewProjError('Please enter both a folder path and a display name.');
+      return;
+    }
+    try {
+      const res = await fetch('/api/projects', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: newProjName.trim(),
+          path: newProjPath.trim(),
+          createIfMissing: newProjCreate,
+        }),
+      });
+      const proj = await res.json().catch(() => ({}));
+      if (!res.ok || !proj?.id) {
+        setNewProjError(proj.error || 'Could not open that folder.');
+        return;
+      }
+      setNewProjName('');
+      setNewProjPath('');
+      setNewProjCreate(false);
+      setNewProjError('');
+      setNewProjOpen(false);
+      await loadState();
+      selectProject(proj.id);
+    } catch (err) {
+      setNewProjError(err.message || 'Could not add project.');
+    }
   };
 
   const handleDeleteConv = async (id, e) => {
@@ -928,6 +1034,7 @@ export default function App() {
                 onClick={() => {
                   setActiveConvId(null);
                   setErrorBanner('');
+                  persistUiState(activeProjectId, null);
                 }}
                 className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-sm font-medium text-neutral-800 hover:bg-neutral-200/60 transition"
               >
@@ -1011,9 +1118,12 @@ export default function App() {
                 Projects
               </span>
               <button
-                onClick={() => setNewProjOpen(true)}
+                onClick={() => {
+                  setNewProjError('');
+                  setNewProjOpen(true);
+                }}
                 className="text-neutral-400 hover:text-neutral-700 p-0.5 rounded"
-                title="Legg til prosjektmappe"
+                title="Open or add project workspace"
               >
                 <Plus className="w-3.5 h-3.5" />
               </button>
@@ -1027,23 +1137,55 @@ export default function App() {
                 const isActiveProj = activeProjectId === proj.id;
                 return (
                   <div key={proj.id}>
-                    <button
-                      onClick={() => setActiveProjectId(proj.id)}
-                      className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs font-medium transition ${
+                    <div
+                      onClick={() => selectProject(proj.id)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          selectProject(proj.id);
+                        }
+                      }}
+                      title={proj.path || proj.name}
+                      className={`group w-full flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition ${
                         isActiveProj
-                          ? 'text-neutral-900 bg-neutral-200/50'
+                          ? 'text-neutral-900 bg-neutral-200/70'
                           : 'text-neutral-600 hover:bg-neutral-200/40'
                       }`}
                     >
-                      <Folder className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
-                      <span className="truncate">{proj.name}</span>
-                    </button>
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Folder
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            isActiveProj ? 'text-blue-600' : 'text-neutral-500'
+                          }`}
+                        />
+                        <span className="truncate">{proj.name}</span>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {projConvs.length > 0 && (
+                          <span className="text-[10px] text-neutral-400 group-hover:hidden">
+                            {projConvs.length}
+                          </span>
+                        )}
+                        {proj.id !== 'default-workspace' && (
+                          <button
+                            type="button"
+                            onClick={(e) => handleDeleteProject(proj.id, e)}
+                            className="hidden group-hover:block text-neutral-400 hover:text-red-500 p-0.5"
+                            title="Remove project from list (keeps files on disk)"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
 
                     <div className="mt-0.5 pl-4 space-y-0.5">
                       {projConvs.map((c) => (
                         <div
                           key={c.id}
-                          onClick={() => setActiveConvId(c.id)}
+                          onClick={() => selectConversation(c)}
                           className={`group flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-xs cursor-pointer transition ${
                             activeConvId === c.id
                               ? 'bg-white shadow-xs border border-neutral-200/80 text-neutral-900 font-medium'
@@ -1058,7 +1200,7 @@ export default function App() {
                             <button
                               onClick={(e) => handleDeleteConv(c.id, e)}
                               className="hidden group-hover:block text-neutral-400 hover:text-red-500"
-                              title="Slett samtale"
+                              title="Delete conversation"
                             >
                               <Trash2 className="w-3 h-3" />
                             </button>
@@ -1127,6 +1269,10 @@ export default function App() {
                 <PanelLeft className="w-4 h-4" />
               </button>
             )}
+            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-neutral-100 border border-neutral-200/80 text-[11px] font-medium text-neutral-700 shrink-0">
+              <Folder className="w-3 h-3 text-blue-600" />
+              {activeProject.name}
+            </span>
             <h1 className="text-sm font-medium text-neutral-800 truncate">
               {activeConv?.title || 'New Conversation'}
             </h1>
@@ -1232,7 +1378,49 @@ export default function App() {
                   </p>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 max-w-2xl mx-auto text-left pt-2">
+                {/* Active Project Workspace Header Card */}
+                <div className="max-w-2xl mx-auto text-left p-4 rounded-2xl border border-neutral-200 bg-neutral-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-neutral-900">
+                      <Folder className="w-4 h-4 text-blue-600 shrink-0" />
+                      <span className="truncate">{activeProject.name}</span>
+                      <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        Active Workspace
+                      </span>
+                    </div>
+                    {activeProject.path && (
+                      <div className="text-[11px] text-neutral-500 font-mono truncate mt-0.5">
+                        {activeProject.path}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setFilesOpen(true)}
+                      className="px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white hover:bg-neutral-50 text-xs font-medium text-neutral-700"
+                    >
+                      Files
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenProjectFolder(activeProject.id)}
+                      className="px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white hover:bg-neutral-50 text-xs font-medium text-neutral-700"
+                    >
+                      Open Folder
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeployFolder('.')}
+                      className="px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-xs font-medium text-emerald-800"
+                    >
+                      Deploy
+                    </button>
+                  </div>
+                </div>
+
+                {/* Quick Actions */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 max-w-2xl mx-auto text-left">
                   <button
                     type="button"
                     onClick={() => {
@@ -1242,57 +1430,85 @@ export default function App() {
                     className="p-3.5 rounded-xl border border-indigo-200 bg-indigo-50/40 hover:bg-indigo-50 transition text-left"
                   >
                     <div className="text-[10px] font-semibold uppercase tracking-wide text-indigo-600 mb-1">
-                      Step 1 · Inspect
+                      Inspect · REA
                     </div>
                     <div className="text-xs font-semibold text-neutral-900 mb-0.5">
-                      Reverse-Engineer with REA
+                      Reverse-Engineer Site/App
                     </div>
                     <div className="text-[11px] text-neutral-600">
-                      Open a live site/app &amp; automatically save findings locally.
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => openInPreview('/preview/muse-clone/index.html')}
-                    className="p-3.5 rounded-xl border border-neutral-200 bg-white hover:border-neutral-300 hover:bg-neutral-50 transition text-left"
-                  >
-                    <div className="text-[10px] font-semibold uppercase tracking-wide text-blue-600 mb-1">
-                      Step 2 · Preview
-                    </div>
-                    <div className="text-xs font-semibold text-neutral-900 mb-0.5">
-                      Open Right-Side Preview
-                    </div>
-                    <div className="text-[11px] text-neutral-600">
-                      See your saved clone live right beside this chat.
+                      Capture live evidence into {activeProject.name}.
                     </div>
                   </button>
 
                   <button
                     type="button"
                     onClick={() =>
-                      setInput(
-                        'Build the full React app in workspace/muse-app using the saved findings in workspace/muse-clone and workspace/muse-export (do NOT re-inspect the live browser). Include /, /thread, /goals, and /library.'
-                      )
+                      openInPreview(savedApps.find((a) => a.previewUrl)?.previewUrl || 'https://github.com')
                     }
                     className="p-3.5 rounded-xl border border-neutral-200 bg-white hover:border-neutral-300 hover:bg-neutral-50 transition text-left"
                   >
-                    <div className="text-[10px] font-semibold uppercase tracking-wide text-emerald-600 mb-1">
-                      Step 3 · Build
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-blue-600 mb-1">
+                      Browse · Right Pane
                     </div>
                     <div className="text-xs font-semibold text-neutral-900 mb-0.5">
-                      Build Full App
+                      Open Preview / Browser
                     </div>
                     <div className="text-[11px] text-neutral-600">
-                      Turn saved REA findings into a working multi-view app.
+                      Open GitHub, Firebase, or live previews beside chat.
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewProjError('');
+                      setNewProjOpen(true);
+                    }}
+                    className="p-3.5 rounded-xl border border-neutral-200 bg-white hover:border-neutral-300 hover:bg-neutral-50 transition text-left"
+                  >
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-emerald-600 mb-1">
+                      Workspaces
+                    </div>
+                    <div className="text-xs font-semibold text-neutral-900 mb-0.5">
+                      Open Another Project
+                    </div>
+                    <div className="text-[11px] text-neutral-600">
+                      Browse for any local repo or create a new folder.
                     </div>
                   </button>
                 </div>
 
-                {savedApps.length > 0 && (
-                  <div className="max-w-2xl mx-auto text-left pt-2 space-y-2">
+                {/* Recent Conversations in Active Project */}
+                {activeProjectConvs.length > 0 && (
+                  <div className="max-w-2xl mx-auto text-left pt-1 space-y-2">
                     <div className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400 px-1">
-                      Your Saved REA Projects
+                      Recent Conversations in {activeProject.name}
+                    </div>
+                    <div className="space-y-1.5">
+                      {activeProjectConvs.slice(0, 5).map((conv) => (
+                        <button
+                          key={conv.id}
+                          type="button"
+                          onClick={() => selectConversation(conv)}
+                          className="w-full p-3 rounded-xl border border-neutral-200 bg-white hover:border-neutral-300 hover:bg-neutral-50 flex items-center justify-between gap-3 text-left transition"
+                        >
+                          <span className="text-xs font-medium text-neutral-900 truncate">
+                            {conv.title}
+                          </span>
+                          <span className="text-[11px] text-neutral-400 shrink-0">
+                            {timeAgo(conv.updatedAt)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Saved Sub-Apps / Exports inside Active Project Only */}
+                {savedApps.length > 0 && (
+                  <div className="max-w-2xl mx-auto text-left pt-1 space-y-2">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400 px-1">
+                      Sub-Apps &amp; Exports in {activeProject.name}
                     </div>
                     <div className="space-y-2">
                       {savedApps.map((appItem) => (
@@ -1303,7 +1519,7 @@ export default function App() {
                           <div className="min-w-0">
                             <div className="flex items-center gap-2 text-xs font-semibold text-neutral-900">
                               <Folder className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                              <span>workspace/{appItem.folder}</span>
+                              <span>{activeProject.name}/{appItem.folder}</span>
                               <span className="text-[10px] font-normal text-neutral-400">
                                 {appItem.fileCount} files
                               </span>
@@ -1311,7 +1527,7 @@ export default function App() {
                             <div className="text-[11px] text-neutral-500 mt-0.5">
                               {appItem.hasIndexHtml
                                 ? 'Ready to preview live and expand into a full app'
-                                : 'Saved REA export ready to inspect or build from'}
+                                : 'Saved export ready to inspect or build from'}
                             </div>
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
@@ -1342,7 +1558,7 @@ export default function App() {
                               type="button"
                               onClick={() =>
                                 setInput(
-                                  `Build the full app in workspace/${appItem.folder}-app using the saved files in workspace/${appItem.folder} (do NOT re-inspect the live browser).`
+                                  `Build the full app in ${appItem.folder}-app using the saved files in ${appItem.folder} (do NOT re-inspect the live browser).`
                                 )
                               }
                               className="px-3 py-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 text-xs font-medium text-white"
@@ -1922,11 +2138,17 @@ export default function App() {
 
       <AddProjectModal
         open={newProjOpen}
-        onClose={() => setNewProjOpen(false)}
+        onClose={() => {
+          setNewProjOpen(false);
+          setNewProjError('');
+        }}
         newProjName={newProjName}
         setNewProjName={setNewProjName}
         newProjPath={newProjPath}
         setNewProjPath={setNewProjPath}
+        createIfMissing={newProjCreate}
+        setCreateIfMissing={setNewProjCreate}
+        error={newProjError}
         onSubmit={handleAddProject}
       />
       <FilesModal
