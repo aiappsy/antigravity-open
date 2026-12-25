@@ -23,6 +23,7 @@ const { registerIntegrationRoutes } = require('./routes/integrations');
 const { registerAntigravityRoutes } = require('./routes/antigravity');
 const { registerDeployRoutes, resolveDeployTarget } = require('./routes/deploy');
 const firebaseDeploy = require('./lib/firebaseDeploy');
+const githubTools = require('./lib/githubTools');
 const { registerCoreAndModelRoutes } = require('./routes/models');
 const { registerOpenHandsRoutes } = require('./routes/openhands');
 const {
@@ -182,16 +183,78 @@ const AGENT_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'github_list_repos',
+      description: 'List the user GitHub repositories using the authenticated local gh CLI.',
+      parameters: {
+        type: 'object',
+        properties: {
+          limit: { type: 'number', description: 'Max repos to return (default 25)' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'github_clone_repo',
+      description: 'Clone a GitHub repository locally into the workspace and register it as a project in Open Gravity.',
+      parameters: {
+        type: 'object',
+        properties: {
+          repo: { type: 'string', description: 'owner/repo or https://github.com/owner/repo' },
+          folderName: { type: 'string', description: 'Optional local folder name' },
+        },
+        required: ['repo'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'github_status_and_pull',
+      description: 'Inspect git branch, remote URL, working tree status, and optionally pull --rebase latest commits from GitHub.',
+      parameters: {
+        type: 'object',
+        properties: {
+          folder: { type: 'string', description: 'Subfolder, "." for active project root, or absolute local path' },
+          pull: { type: 'boolean', description: 'Set true to run git pull --rebase origin <branch>' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'github_push',
-      description: 'Initialize git if needed, commit, and create/push a project subfolder to GitHub using the authenticated gh CLI.',
+      description: 'Initialize git if needed, commit all changes, rebase if behind remote, and create/push a project folder to GitHub using the authenticated gh CLI.',
       parameters: {
         type: 'object',
         properties: {
           folder: { type: 'string', description: 'Subfolder inside the active project (e.g. muse-clone-app), "." for the project root, or an ABSOLUTE local path (e.g. C:\\Users\\me\\code\\chatwave)' },
           repoName: { type: 'string', description: 'GitHub repository name to create or push to' },
           visibility: { type: 'string', enum: ['private', 'public'], description: 'Repo visibility for new repos (default private)' },
+          commitMessage: { type: 'string', description: 'Optional commit message' },
         },
         required: ['folder', 'repoName'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'github_issues_and_prs',
+      description: 'List or create GitHub issues and pull requests in a local repository using the authenticated gh CLI.',
+      parameters: {
+        type: 'object',
+        properties: {
+          folder: { type: 'string', description: 'Subfolder, "." for active project root, or absolute local path' },
+          action: { type: 'string', enum: ['list_issues', 'list_prs', 'create_issue', 'create_pr'] },
+          title: { type: 'string', description: 'Title when creating an issue or PR' },
+          body: { type: 'string', description: 'Body when creating an issue or PR' },
+          base: { type: 'string', description: 'Optional base branch for create_pr' },
+          limit: { type: 'number', description: 'Max items to list (default 15)' },
+        },
+        required: ['action'],
       },
     },
   },
@@ -357,7 +420,11 @@ function safeResolve(workspaceRoot, relativePath = '') {
 }
 
 const DEPLOY_TOOL_NAMES = [
+  'github_list_repos',
+  'github_clone_repo',
+  'github_status_and_pull',
   'github_push',
+  'github_issues_and_prs',
   'firebase_list_projects',
   'firebase_list_sites',
   'firebase_deploy_isolated',
@@ -368,23 +435,57 @@ const DEPLOY_TOOL_NAMES = [
 
 async function executeDeployTool(fnName, args, workspaceRoot, projectId) {
   const base = `http://127.0.0.1:${activePort}`;
-  const authHeaders = {
-    'Content-Type': 'application/json',
-    'X-Local-Auth': getSessionToken(),
-  };
-  if (fnName === 'github_push') {
-    const r = await fetch(`${base}/api/deploy/github`, {
-      method: 'POST',
-      headers: authHeaders,
-      body: JSON.stringify({
-        projectId,
-        folder: args.folder,
+  const resolveTarget = () =>
+    resolveDeployTarget({ readStore, DEFAULT_WORKSPACE, safeResolve }, { folder: args.folder || '.', projectId });
+
+  try {
+    if (fnName === 'github_list_repos') {
+      const repos = await githubTools.listRepos(runCli, DEFAULT_WORKSPACE, args.limit);
+      if (!repos.length) return 'No GitHub repositories found on this account.';
+      return `GitHub repositories (${repos.length}):\n${repos
+        .map((r) => `- ${r.nameWithOwner} (${r.isPrivate ? 'private' : 'public'}) — ${r.url}${r.description ? ` — ${r.description}` : ''}`)
+        .join('\n')}`;
+    }
+    if (fnName === 'github_clone_repo') {
+      const cloned = await githubTools.cloneRepo(runCli, {
+        repo: args.repo,
+        destParent: DEFAULT_WORKSPACE,
+        folderName: args.folderName,
+      });
+      const store = readStore();
+      const norm = path.resolve(cloned.path).toLowerCase();
+      if (!store.projects.some((p) => path.resolve(p.path || '').toLowerCase() === norm)) {
+        store.projects.unshift({
+          id: `proj_${Date.now()}`,
+          name: cloned.name,
+          path: cloned.path,
+          createdAt: Date.now(),
+        });
+        writeStore(store);
+      }
+      return cloned.alreadyExists
+        ? `Repository already exists locally at ${cloned.path} (added to Open Gravity projects).`
+        : `CLONED SUCCEEDED: ${args.repo} -> ${cloned.path} (registered as project "${cloned.name}").`;
+    }
+    if (fnName === 'github_status_and_pull') {
+      const st = await githubTools.getRepoStatusAndPull(runCli, resolveTarget(), { pull: args.pull === true });
+      if (!st.isGitRepo) return st.summary;
+      return `Branch: ${st.branch}\nRemote: ${st.remoteUrl}\nStatus:\n${st.status}${st.pullOutput ? `\n${st.pullOutput}` : ''}`;
+    }
+    if (fnName === 'github_push') {
+      const d = await githubTools.pushFolderToGitHub(runCli, resolveTarget(), {
         repoName: args.repoName,
         visibility: args.visibility || 'private',
-      }),
-    });
-    const d = await r.json();
-    return d.ok ? `Pushed to GitHub: ${d.repoUrl} (${d.visibility})` : `GitHub push failed: ${d.error}`;
+        commitMessage: args.commitMessage,
+      });
+      return `GITHUB PUSH SUCCEEDED: ${d.repoUrl} (branch: ${d.branch}, commit: ${d.commit || 'HEAD'}, ${d.visibility})`;
+    }
+    if (fnName === 'github_issues_and_prs') {
+      const out = await githubTools.issuesAndPrs(runCli, resolveTarget(), args);
+      return out;
+    }
+  } catch (err) {
+    return `${fnName} FAILED: ${err.message}`;
   }
   if (fnName === 'firebase_list_projects') {
     const r = await fetch(`${base}/api/deploy/status`);
@@ -409,8 +510,6 @@ async function executeDeployTool(fnName, args, workspaceRoot, projectId) {
     const sites = await firebaseDeploy.listSites(runCli, id, DEFAULT_WORKSPACE);
     return `Existing sites in ${id}:\n${sites.map((s) => `- ${s.siteId} (${s.type})`).join('\n') || '(none)'}`;
   }
-  const resolveTarget = () =>
-    resolveDeployTarget({ readStore, DEFAULT_WORKSPACE, safeResolve }, { folder: args.folder, projectId });
   try {
     if (fnName === 'firebase_deploy_isolated') {
       const d = await firebaseDeploy.deployHosting({
@@ -1049,7 +1148,7 @@ function autoDetectReaTarget(text = '') {
   const llmMessages = [
     {
       role: 'system',
-      content: `${store.customizations.globalRules || ''}${APP_ARCHITECT_PLAYBOOK}${reaSkillSuffix}${tregSkillSuffix}\n\nIMPORTANT: You run locally inside Open Gravity on the user's computer and DO have direct access to their local filesystem via tools: \`read_file\` (inside workspace: ${workspaceRoot}), \`read_local_file\` (ANY explicit absolute path on the user's machine, including PDFs — extracts text automatically), \`write_file\`, \`edit_file\`, \`grep_search\`, and \`run_command\`. NEVER say you cannot access local files or ask the user to upload a file when they give you a path — call \`read_local_file\` immediately! Current recommended strategy for this message: **${strategy.label}** (${strategy.reason}).${strategy.missing?.length ? ` Missing connections: ${strategy.missing.join('; ')}.` : ''} Use tools directly when asked to read, edit, run commands, push to GitHub (\`github_push\`), or deploy (\`firebase_list_projects\`, \`firebase_list_sites\`, \`firebase_create_project\`, \`firebase_deploy_isolated\`, \`firebase_deploy_backend\`, \`vercel_deploy\`). Deploy tools accept a subfolder, "." for the active project root, or an ABSOLUTE local path.\n\nFIREBASE DEPLOY WORKFLOW: 1) \`firebase_list_projects\` to get real IDs. 2) For apps with their own Auth/Firestore/Storage/RTDB rules, recommend a DEDICATED project (\`firebase_create_project\`) so rules never affect other apps; otherwise use \`firebase_list_sites\` and pick a new unique site ID. 3) \`firebase_deploy_backend\` for rules/indexes (project-wide — only on dedicated projects or with explicit user consent). 4) \`firebase_deploy_isolated\` builds (Next.js static export, Vite, monorepos) and deploys only the dedicated Hosting site. Report the exact URL the tool returned. If a tool FAILED, say so and show the error.\n\nSTRICT TOOL HONESTY (NEVER VIOLATE): NEVER claim you ran a command, pushed to GitHub, deployed Firebase rules, deployed Hosting, edited a file, or that an app/URL is live unless a tool actually ran and returned success in THIS turn. NEVER write fake "Running: ..." logs or placeholder URLs like \`https://YOUR_FIREBASE_PROJECT_ID.web.app\`. If you need a Firebase project ID or site ID, call \`firebase_list_projects\` and \`firebase_list_sites\` first (never overwrite existing/default sites). Finish with one short natural suggestion for the next step.`,
+      content: `${store.customizations.globalRules || ''}${APP_ARCHITECT_PLAYBOOK}${reaSkillSuffix}${tregSkillSuffix}\n\nIMPORTANT: You run locally inside Open Gravity on the user's computer and DO have direct access to their local filesystem via tools: \`read_file\` (inside workspace: ${workspaceRoot}), \`read_local_file\` (ANY explicit absolute path on the user's machine, including PDFs — extracts text automatically), \`write_file\`, \`edit_file\`, \`grep_search\`, and \`run_command\`. NEVER say you cannot access local files or ask the user to upload a file when they give you a path — call \`read_local_file\` immediately! Current recommended strategy for this message: **${strategy.label}** (${strategy.reason}).${strategy.missing?.length ? ` Missing connections: ${strategy.missing.join('; ')}.` : ''} Use tools directly when asked to read, edit, run commands, push to/interact with GitHub (\`github_list_repos\`, \`github_clone_repo\`, \`github_status_and_pull\`, \`github_push\`, \`github_issues_and_prs\`), or deploy (\`firebase_list_projects\`, \`firebase_list_sites\`, \`firebase_create_project\`, \`firebase_deploy_isolated\`, \`firebase_deploy_backend\`, \`vercel_deploy\`). Deploy tools accept a subfolder, "." for the active project root, or an ABSOLUTE local path.\n\nFIREBASE DEPLOY WORKFLOW: 1) \`firebase_list_projects\` to get real IDs. 2) For apps with their own Auth/Firestore/Storage/RTDB rules, recommend a DEDICATED project (\`firebase_create_project\`) so rules never affect other apps; otherwise use \`firebase_list_sites\` and pick a new unique site ID. 3) \`firebase_deploy_backend\` for rules/indexes (project-wide — only on dedicated projects or with explicit user consent). 4) \`firebase_deploy_isolated\` builds (Next.js static export, Vite, monorepos) and deploys only the dedicated Hosting site. Report the exact URL the tool returned. If a tool FAILED, say so and show the error.\n\nSTRICT TOOL HONESTY (NEVER VIOLATE): NEVER claim you ran a command, pushed to GitHub, deployed Firebase rules, deployed Hosting, edited a file, or that an app/URL is live unless a tool actually ran and returned success in THIS turn. NEVER write fake "Running: ..." logs or placeholder URLs like \`https://YOUR_FIREBASE_PROJECT_ID.web.app\`. If you need a Firebase project ID or site ID, call \`firebase_list_projects\` and \`firebase_list_sites\` first (never overwrite existing/default sites). Finish with one short natural suggestion for the next step.`,
     },
     ...conv.messages.map((m) => ({ role: m.role, content: m.content })),
   ];
@@ -1147,7 +1246,10 @@ function autoDetectReaTarget(text = '') {
             result = await mcpRegistry.callTool(fnName, parsedArgs).catch((e) => `MCP error: ${e.message}`);
           } else if (DEPLOY_TOOL_NAMES.includes(fnName)) {
             const alwaysAsk = ['firebase_deploy_backend', 'firebase_create_project'].includes(fnName);
-            const readOnly = ['firebase_list_projects', 'firebase_list_sites'].includes(fnName);
+            const readOnly =
+              ['firebase_list_projects', 'firebase_list_sites', 'github_list_repos'].includes(fnName) ||
+              (fnName === 'github_status_and_pull' && parsedArgs.pull !== true) ||
+              (fnName === 'github_issues_and_prs' && /^list_/.test(String(parsedArgs.action || '')));
             if (!readOnly && (alwaysAsk || store.settings.approvalMode === 'ask')) {
               const approved = await requestApproval(sendEvent, fnName, parsedArgs, (id) => myApprovals.add(id));
               result = approved
@@ -1585,7 +1687,7 @@ function startServer(port = PORT) {
   return new Promise((resolve) => {
     const srv = app.listen(port, '127.0.0.1', () => {
       console.log(`Open Gravity server running on http://localhost:${port}`);
-      // Auto-reconnect REA in the background if user previously enabled it
+      // Auto-reconnect REA and saved MCP plugins in the background
       try {
         const s = readStore();
         if (s.settings.reaEnabled) {
@@ -1593,6 +1695,15 @@ function startServer(port = PORT) {
             .connect(s.settings.reaPath)
             .then((st) => console.log(`REA auto-connected (${st.activeToolCount} active tools)`))
             .catch((err) => console.warn(`REA auto-connect skipped: ${err.message}`));
+        }
+        if (Array.isArray(s.settings.customMcpServers) && s.settings.customMcpServers.length > 0) {
+          mcpRegistry
+            .connectSavedServers(s.settings.customMcpServers)
+            .then((res) => {
+              const okCount = res.filter((r) => r.ok).length;
+              if (okCount > 0) console.log(`MCP plugins auto-connected (${okCount}/${res.length})`);
+            })
+            .catch((err) => console.warn(`MCP auto-connect skipped: ${err.message}`));
         }
       } catch (err) { console.warn('[server/index.js]', err?.message || err); }
       resolve(srv);

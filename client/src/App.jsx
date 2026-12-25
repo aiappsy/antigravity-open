@@ -7,6 +7,7 @@ import FilesModal from './components/FilesModal.jsx';
 import PreviewPane from './components/PreviewPane.jsx';
 import DeployModal from './components/DeployModal.jsx';
 import TregModal from './components/TregModal.jsx';
+import PluginsModal from './components/PluginsModal.jsx';
 import ApprovalCard from './components/ApprovalCard.jsx';
 import SettingsModal from './components/SettingsModal.jsx';
 import UsageModal from './components/UsageModal.jsx';
@@ -40,6 +41,7 @@ import {
   AlertCircle,
   Square,
   Paperclip,
+  Puzzle,
 } from 'lucide-react';
 
 function formatCost(usd, currency = 'USD', nokRate = 10.8, eurRate = 0.92) {
@@ -190,6 +192,8 @@ export default function App() {
   const [deployFolder, setDeployFolder] = useState(null);
   const [tregOpen, setTregOpen] = useState(false);
   const [tregStatus, setTregStatus] = useState(null);
+  const [pluginsOpen, setPluginsOpen] = useState(false);
+  const [pluginsSummary, setPluginsSummary] = useState({ connectedCount: 0, toolCount: 0 });
   const [pendingApproval, setPendingApproval] = useState(null);
 
   const handleApprovalDecision = async (approvalId, approved) => {
@@ -205,6 +209,17 @@ export default function App() {
     try {
       const r = await fetch('/api/treg/status').then((res) => res.json());
       setTregStatus(r);
+    } catch {}
+  };
+
+  const loadPluginsSummary = async () => {
+    try {
+      const r = await fetch('/api/mcp/servers').then((res) => res.json());
+      const list = r.servers || [];
+      setPluginsSummary({
+        connectedCount: list.filter((s) => s.connected).length,
+        toolCount: list.reduce((acc, s) => acc + (s.toolCount || 0), 0),
+      });
     } catch {}
   };
 
@@ -629,6 +644,7 @@ export default function App() {
     checkOpenHands();
     loadReaStatus();
     loadTregStatus();
+    loadPluginsSummary();
     loadSavedApps();
     const interval = setInterval(checkOpenHands, 15000);
     return () => clearInterval(interval);
@@ -1088,6 +1104,19 @@ export default function App() {
                       reaStatus?.connected ? 'bg-emerald-500' : 'bg-neutral-300'
                     }`}
                   />
+                </span>
+              </button>
+              <button
+                onClick={() => setPluginsOpen(true)}
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-sm text-neutral-700 hover:bg-neutral-200/60 transition"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Puzzle className="w-4 h-4 text-violet-600" />
+                  <span>Plugins</span>
+                </span>
+                <span className="flex items-center gap-1.5 text-[10px] font-medium text-neutral-500">
+                  {pluginsSummary.connectedCount > 0 ? `${pluginsSummary.connectedCount} MCP` : 'GitHub · FB'}
+                  <span className="w-2 h-2 rounded-full bg-emerald-500" />
                 </span>
               </button>
               <button
@@ -2173,6 +2202,11 @@ export default function App() {
           setTregOpen(false);
           setEngine('openrouter');
         }}
+      />
+      <PluginsModal
+        open={pluginsOpen}
+        onClose={() => setPluginsOpen(false)}
+        onStatusChange={(s) => setPluginsSummary(s)}
       />
       <ReaModal
         open={reaOpen}

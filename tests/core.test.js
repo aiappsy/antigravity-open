@@ -152,6 +152,17 @@ test('Electron main enables hardened webviewTag and new-window IPC handler', () 
   assert.match(preloadSrc, /openNewWindow/);
 });
 
+test('MCP plugin catalog includes GitHub, Firebase, Playwright, Context7, and Supabase presets', () => {
+  const { McpRegistry } = require('../server/mcpRegistry.js');
+  const reg = new McpRegistry();
+  const ids = reg.getPresets().map((p) => p.id);
+  for (const requiredId of ['github', 'firebase', 'playwright', 'context7', 'supabase', 'notion', 'cloudflare']) {
+    assert.ok(ids.includes(requiredId), `missing preset: ${requiredId}`);
+  }
+  const gh = reg.getPresetById('github');
+  assert.equal(gh.autoAuthFromGh, true);
+});
+
 test('checkpoints helper creates, lists, and restores workspace snapshots via git', async () => {
   const fs = require('node:fs');
   const os = require('node:os');

@@ -31,15 +31,32 @@ function registerIntegrationRoutes(app, deps) {
 
   app.post('/api/mcp/servers', validateBody(mcpServerSchema), async (req, res) => {
     const store = readStore();
-    const { id, name, command, args, env, connectNow } = req.body || {};
-    if (!id || !command) return res.status(400).json({ ok: false, error: 'id and command are required.' });
+    const { presetId, id, name, command, args, env, connectNow } = req.body || {};
+    const preset = presetId ? mcpRegistry.getPresetById(presetId) : null;
+    const finalId = String(preset?.id || id || '')
+      .replace(/[^a-z0-9_-]+/gi, '-')
+      .toLowerCase();
+    const finalCommand = preset?.command || command;
+    const finalArgs = Array.isArray(args) && args.length > 0 ? args : preset?.args || [];
+    if (!finalId || !finalCommand) {
+      return res.status(400).json({ ok: false, error: 'id/presetId and command are required.' });
+    }
     const list = Array.isArray(store.settings.customMcpServers) ? store.settings.customMcpServers : [];
+    const existing = list.find((s) => s.id === finalId);
+    const mergedEnv = { ...(existing?.env || {}) };
+    if (env && typeof env === 'object') {
+      for (const [k, v] of Object.entries(env)) {
+        if (typeof v === 'string' && v.trim()) mergedEnv[k] = v.trim();
+      }
+    }
     const cfg = {
-      id: String(id).replace(/[^a-z0-9_-]+/gi, '-').toLowerCase(),
-      name: name || id,
-      command,
-      args: Array.isArray(args) ? args : [],
-      env: env && typeof env === 'object' ? env : {},
+      id: finalId,
+      name: name || preset?.name || existing?.name || finalId,
+      command: finalCommand,
+      args: finalArgs,
+      env: mergedEnv,
+      autoAuthFromGh: Boolean(preset?.autoAuthFromGh || existing?.autoAuthFromGh),
+      enabled: true,
     };
     const idx = list.findIndex((s) => s.id === cfg.id);
     if (idx >= 0) list[idx] = cfg;
@@ -52,10 +69,37 @@ function registerIntegrationRoutes(app, deps) {
       try {
         status = await mcpRegistry.connectServer(cfg);
       } catch (err) {
-        return res.status(502).json({ ok: false, error: err.message, server: cfg });
+        return res.status(502).json({ ok: false, error: err.message, server: { ...cfg, env: undefined } });
       }
     }
-    res.json({ ok: true, server: cfg, status });
+    res.json({ ok: true, server: { ...cfg, env: undefined }, status });
+  });
+
+  app.post('/api/mcp/servers/:id/connect', async (req, res) => {
+    const store = readStore();
+    const list = Array.isArray(store.settings.customMcpServers) ? store.settings.customMcpServers : [];
+    const cfg = list.find((s) => s.id === req.params.id);
+    if (!cfg) return res.status(404).json({ ok: false, error: 'Plugin not installed.' });
+    cfg.enabled = true;
+    writeStore(store);
+    try {
+      const status = await mcpRegistry.connectServer(cfg);
+      res.json({ ok: true, status });
+    } catch (err) {
+      res.status(502).json({ ok: false, error: err.message });
+    }
+  });
+
+  app.post('/api/mcp/servers/:id/disconnect', async (req, res) => {
+    const store = readStore();
+    const list = Array.isArray(store.settings.customMcpServers) ? store.settings.customMcpServers : [];
+    const cfg = list.find((s) => s.id === req.params.id);
+    if (cfg) {
+      cfg.enabled = false;
+      writeStore(store);
+    }
+    await mcpRegistry.disconnectServer(req.params.id);
+    res.json({ ok: true });
   });
 
   app.delete('/api/mcp/servers/:id', async (req, res) => {

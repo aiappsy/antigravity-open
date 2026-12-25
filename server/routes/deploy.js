@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const firebaseDeploy = require('../lib/firebaseDeploy');
+const githubTools = require('../lib/githubTools');
 
 // Resolve a deploy target: a subfolder of the active project, "." for the project
 // root, or an absolute path to any existing local folder (e.g. a cloned repo).
@@ -111,63 +112,23 @@ function registerDeployRoutes(app, deps) {
   });
 
   app.post('/api/deploy/github', validateBody(deployGithubSchema), async (req, res) => {
-    const folder = String(req.body?.folder || '').trim();
-    const repoName = String(req.body?.repoName || path.basename(folder))
-      .toLowerCase()
-      .replace(/[^a-z0-9._-]+/g, '-')
-      .replace(/^-+|-+$/g, '');
-    const isPrivate = req.body?.visibility !== 'public';
-
-    if (!folder || !repoName) {
-      return res.status(400).json({ ok: false, error: 'Project folder and repo name are required.' });
-    }
-
+    const folder = String(req.body?.folder || '.').trim() || '.';
     let targetDir;
     try {
-      targetDir = resolveDeployTarget(deps, req.body);
+      targetDir = resolveDeployTarget(deps, { ...req.body, folder });
     } catch (err) {
       return res.status(err.status || 500).json({ ok: false, error: err.message });
     }
-
-    const giPath = path.join(targetDir, '.gitignore');
-    if (!fs.existsSync(giPath)) {
-      fs.writeFileSync(giPath, 'node_modules/\n.env\n.env.local\ndist/\n*.log\n', 'utf8');
+    try {
+      const result = await githubTools.pushFolderToGitHub(runCli, targetDir, {
+        repoName: req.body?.repoName || path.basename(targetDir),
+        visibility: req.body?.visibility === 'public' ? 'public' : 'private',
+        commitMessage: req.body?.commitMessage,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err.message || 'GitHub push failed.' });
     }
-
-    if (!fs.existsSync(path.join(targetDir, '.git'))) {
-      await runCli('git init -b main', targetDir, 15_000);
-    }
-    await runCli('git add .', targetDir, 20_000);
-    await runCli(`git commit -m "Deploy ${repoName} from Open Gravity"`, targetDir, 20_000);
-
-    const remoteCheck = await runCli('git remote get-url origin', targetDir, 10_000);
-    let result;
-    let repoUrl = '';
-    if (remoteCheck.ok && remoteCheck.stdout) {
-      repoUrl = remoteCheck.stdout.replace(/\.git$/, '');
-      result = await runCli('git push -u origin main', targetDir, 60_000);
-    } else {
-      const visFlag = isPrivate ? '--private' : '--public';
-      result = await runCli(
-        `gh repo create ${repoName} ${visFlag} --source=. --remote=origin --push`,
-        targetDir,
-        60_000
-      );
-      const urlMatch = result.output.match(/https:\/\/github\.com\/[^\s]+/i);
-      repoUrl = urlMatch ? urlMatch[0].replace(/\.git$/, '') : '';
-    }
-
-    if (!result.ok && !/Everything up-to-date/i.test(result.output)) {
-      return res.status(500).json({ ok: false, error: result.output || 'GitHub push failed.' });
-    }
-
-    res.json({
-      ok: true,
-      repoName,
-      repoUrl: repoUrl || `https://github.com/${repoName}`,
-      visibility: isPrivate ? 'private' : 'public',
-      log: result.output,
-    });
   });
 
   app.get('/api/deploy/firebase/sites', async (req, res) => {
