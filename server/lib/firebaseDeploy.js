@@ -415,15 +415,22 @@ async function deployHosting(opts) {
     note(`Created dedicated Hosting site ${hostingSiteId}`);
   }
 
-  // 7. Merge hosting into firebase.json (keeps firestore/storage/database/emulators)
+  // 7. Merge hosting into firebase.json (keeps firestore/storage/database/emulators and any custom
+  //    headers/rewrites/redirects the project already defined)
   const fbPath = path.join(targetDir, 'firebase.json');
   const existing = readJson(fbPath) || {};
+  const prevHosting = (Array.isArray(existing.hosting) ? existing.hosting[0] : existing.hosting) || {};
   const spa = plan.framework !== 'next-static';
   existing.hosting = {
+    ...prevHosting,
     site: hostingSiteId,
     public: publicDir,
-    ignore: ['firebase.json', '**/.*', '**/node_modules/**'],
-    ...(spa ? { rewrites: [{ source: '**', destination: '/index.html' }] } : { cleanUrls: true }),
+    ignore: prevHosting.ignore || ['firebase.json', '**/.*', '**/node_modules/**'],
+    ...(prevHosting.rewrites || prevHosting.redirects
+      ? {}
+      : spa
+        ? { rewrites: [{ source: '**', destination: '/index.html' }] }
+        : { cleanUrls: true }),
   };
   fs.writeFileSync(fbPath, JSON.stringify(existing, null, 2), 'utf8');
   const rcPath = path.join(targetDir, '.firebaserc');
@@ -538,8 +545,411 @@ async function createProject(opts) {
   };
 }
 
+function readProjectFirebaseConfig(targetDir) {
+  const rc = readJson(path.join(targetDir, '.firebaserc')) || {};
+  const fb = readJson(path.join(targetDir, 'firebase.json')) || {};
+  const hosting = Array.isArray(fb.hosting) ? fb.hosting[0] : fb.hosting || {};
+  const firebaseProjectId = rc?.projects?.default || '';
+  const hostingSiteId = hosting?.site || '';
+  const publicDir = hosting?.public || '';
+  return {
+    firebaseProjectId,
+    hostingSiteId,
+    publicDir,
+    hostingUrl: hostingSiteId ? `https://${hostingSiteId}.web.app` : firebaseProjectId ? `https://${firebaseProjectId}.web.app` : '',
+    hasFirebaseJson: fs.existsSync(path.join(targetDir, 'firebase.json')),
+    hasFirebaserc: fs.existsSync(path.join(targetDir, '.firebaserc')),
+  };
+}
+
+async function checkLiveUrl(url) {
+  if (!url) return { reachable: false, status: null, lastModified: null };
+  try {
+    let res = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(8000) });
+    if (res.status === 405 || res.status === 501) {
+      res = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(8000) });
+    }
+    return {
+      reachable: res.ok,
+      status: res.status,
+      lastModified: res.headers.get('last-modified') || null,
+    };
+  } catch (err) {
+    return { reachable: false, status: null, lastModified: null, error: err.message };
+  }
+}
+
+function getLastLocalDeployTime(targetDir) {
+  try {
+    const fbDir = path.join(targetDir, '.firebase');
+    if (!fs.existsSync(fbDir)) return null;
+    const caches = fs.readdirSync(fbDir).filter((f) => f.startsWith('hosting.') && f.endsWith('.cache'));
+    let latestMs = 0;
+    for (const c of caches) {
+      const mtime = fs.statSync(path.join(fbDir, c)).mtimeMs;
+      if (mtime > latestMs) latestMs = mtime;
+    }
+    return latestMs ? new Date(latestMs).toISOString() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Inspect live Firebase Hosting deployment status for a project folder.
+ */
+async function getDeploymentStatus(opts) {
+  const { runCli, targetDir } = opts;
+  const cfg = readProjectFirebaseConfig(targetDir);
+  const firebaseProjectId = String(opts.firebaseProjectId || cfg.firebaseProjectId || '').trim();
+  const hostingSiteId = slugify(opts.hostingSiteId || cfg.hostingSiteId || '');
+  const hostingUrl = hostingSiteId
+    ? `https://${hostingSiteId}.web.app`
+    : firebaseProjectId
+      ? `https://${firebaseProjectId}.web.app`
+      : '';
+  const plan = detectBuildPlan(targetDir);
+
+  let lastReleaseTime = null;
+  let channelUrl = hostingUrl;
+  if (firebaseProjectId && hostingSiteId && runCli) {
+    const ch = await runCli(
+      `firebase hosting:channel:list --site ${hostingSiteId} --project ${firebaseProjectId} --json`,
+      targetDir,
+      20_000
+    );
+    const parsed = parseCliJson(ch.stdout);
+    const channels = parsed?.result?.channels || parsed?.result || [];
+    const live = Array.isArray(channels)
+      ? channels.find((c) => /\/channels\/live$/i.test(c.name || '') || c.channelId === 'live')
+      : null;
+    if (live) {
+      lastReleaseTime = live.updateTime || live.release?.releaseTime || null;
+      if (live.url) channelUrl = live.url;
+    }
+  }
+
+  const liveCheck = channelUrl ? await checkLiveUrl(channelUrl) : { reachable: false, status: null, lastModified: null };
+  const lastLocalDeployTime = getLastLocalDeployTime(targetDir);
+
+  return {
+    configured: Boolean(firebaseProjectId && hostingSiteId),
+    firebaseProjectId: firebaseProjectId || null,
+    hostingSiteId: hostingSiteId || null,
+    hostingUrl: channelUrl || null,
+    framework: plan.framework,
+    publicDir: cfg.publicDir || plan.publicDir || null,
+    liveReachable: liveCheck.reachable,
+    liveHttpStatus: liveCheck.status,
+    lastReleaseTime: lastReleaseTime || liveCheck.lastModified || null,
+    lastLocalDeployTime,
+  };
+}
+
+function detectBuildEnvSecrets(targetDir, plan) {
+  const candidates = [];
+  const checkFiles = [
+    path.join(targetDir, '.env.example'),
+    path.join(plan.appDir || targetDir, '.env.example'),
+    path.join(plan.appDir || targetDir, 'vite.config.ts'),
+    path.join(plan.appDir || targetDir, 'vite.config.js'),
+  ];
+  const found = new Set();
+  for (const f of checkFiles) {
+    if (!fs.existsSync(f)) continue;
+    try {
+      const txt = fs.readFileSync(f, 'utf8');
+      if (/GEMINI_API_KEY/.test(txt)) found.add('GEMINI_API_KEY');
+    } catch {
+      /* ignore */
+    }
+  }
+  for (const name of found) candidates.push(name);
+  return candidates;
+}
+
+/**
+ * Set up automatic GitHub Actions -> Firebase Hosting deployment on push to main.
+ * Writes a valid .github/workflows/firebase-hosting-merge.yml, checks existing
+ * GitHub Actions secrets, and optionally commits & pushes to GitHub.
+ */
+async function setupGithubAutoDeploy(opts) {
+  const { runCli, targetDir, githubTools } = opts;
+  const cfg = readProjectFirebaseConfig(targetDir);
+  const firebaseProjectId = String(opts.firebaseProjectId || cfg.firebaseProjectId || '').trim();
+  const hostingSiteId = slugify(opts.hostingSiteId || cfg.hostingSiteId || '');
+  if (!firebaseProjectId || !ID_RE.test(firebaseProjectId)) {
+    throw Object.assign(
+      new Error('Firebase Project ID not found in .firebaserc and none was provided. Pass firebaseProjectId explicitly.'),
+      { status: 400 }
+    );
+  }
+  if (!hostingSiteId) {
+    throw Object.assign(
+      new Error('Firebase Hosting Site ID not found in firebase.json and none was provided. Pass hostingSiteId explicitly.'),
+      { status: 400 }
+    );
+  }
+
+  const plan = detectBuildPlan(targetDir);
+  const publicDir = cfg.publicDir || plan.publicDir || 'dist';
+
+  // Ensure firebase.json and .firebaserc explicitly lock this dedicated site so CI never touches other sites
+  const fbPath = path.join(targetDir, 'firebase.json');
+  const existingFb = readJson(fbPath) || {};
+  const spa = plan.framework !== 'next-static';
+  existingFb.hosting = {
+    ...(existingFb.hosting && !Array.isArray(existingFb.hosting) ? existingFb.hosting : {}),
+    site: hostingSiteId,
+    public: publicDir,
+    ignore: existingFb.hosting?.ignore || ['firebase.json', '**/.*', '**/node_modules/**'],
+    ...(existingFb.hosting?.rewrites || existingFb.hosting?.cleanUrls
+      ? {}
+      : spa
+        ? { rewrites: [{ source: '**', destination: '/index.html' }] }
+        : { cleanUrls: true }),
+  };
+  fs.writeFileSync(fbPath, JSON.stringify(existingFb, null, 2), 'utf8');
+
+  const rcPath = path.join(targetDir, '.firebaserc');
+  const existingRc = readJson(rcPath) || {};
+  existingRc.projects = { ...(existingRc.projects || {}), default: firebaseProjectId };
+  fs.writeFileSync(rcPath, JSON.stringify(existingRc, null, 2), 'utf8');
+
+  // Detect branch name
+  let branch = String(opts.branch || '').trim();
+  if (!branch && runCli) {
+    const b = await runCli('git rev-parse --abbrev-ref HEAD', targetDir, 10_000);
+    if (b.ok && b.stdout && b.stdout.trim() !== 'HEAD') branch = b.stdout.trim();
+  }
+  branch = branch || 'main';
+
+  // Check existing GitHub Actions secrets so we reuse an already-configured secret name when possible
+  const defaultSecretName = `FIREBASE_SERVICE_ACCOUNT_${firebaseProjectId.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`;
+  let existingSecrets = [];
+  if (runCli) {
+    const s = await runCli('gh secret list', targetDir, 15_000);
+    if (s.ok && s.stdout) {
+      existingSecrets = s.stdout
+        .split(/\r?\n/)
+        .map((l) => l.trim().split(/\s+/)[0])
+        .filter(Boolean);
+    }
+  }
+  let secretName = String(opts.secretName || '').trim();
+  if (!secretName) {
+    if (existingSecrets.includes(defaultSecretName)) secretName = defaultSecretName;
+    else if (existingSecrets.includes('FIREBASE_SERVICE_ACCOUNT')) secretName = 'FIREBASE_SERVICE_ACCOUNT';
+    else secretName = defaultSecretName;
+  }
+  const secretConfigured = existingSecrets.includes(secretName);
+
+  // Build steps matching the detected package manager & monorepo structure
+  const buildSecrets = detectBuildEnvSecrets(targetDir, plan);
+  const envBlock = buildSecrets.length
+    ? `\n        env:\n${buildSecrets.map((k) => `          ${k}: \${{ secrets.${k} }}`).join('\n')}`
+    : '';
+  const workdirLine = plan.appRel && plan.appRel !== '.' ? `\n        working-directory: ${plan.appRel}` : '';
+
+  let installAndBuildSteps = '';
+  if (plan.needsBuild) {
+    if (plan.pm === 'pnpm') {
+      installAndBuildSteps = `      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile=false
+      - run: ${plan.installRoot !== plan.appDir && plan.pkgName ? `pnpm --filter "${plan.pkgName}" run build` : 'pnpm run build'}${envBlock}`;
+    } else if (plan.pm === 'yarn') {
+      installAndBuildSteps = `      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: yarn
+      - run: yarn install${workdirLine}
+      - run: yarn build${workdirLine}${envBlock}`;
+    } else {
+      const hasLock = fs.existsSync(path.join(plan.installRoot || targetDir, 'package-lock.json'));
+      installAndBuildSteps = `      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: ${hasLock ? 'npm ci' : 'npm install'}${workdirLine}
+      - run: npm run build${workdirLine}${envBlock}`;
+    }
+  }
+
+  const workflowYaml = [
+    `name: Deploy to Firebase Hosting on push (${hostingSiteId})`,
+    `on:`,
+    `  push:`,
+    `    branches:`,
+    `      - ${branch}`,
+    `  workflow_dispatch:`,
+    ``,
+    `jobs:`,
+    `  build_and_deploy:`,
+    `    runs-on: ubuntu-latest`,
+    `    steps:`,
+    `      - uses: actions/checkout@v4`,
+    ...(installAndBuildSteps ? [installAndBuildSteps] : []),
+    `      - uses: FirebaseExtended/action-hosting-deploy@v0`,
+    `        with:`,
+    `          repoToken: \${{ secrets.GITHUB_TOKEN }}`,
+    `          firebaseServiceAccount: \${{ secrets.${secretName} }}`,
+    `          channelId: live`,
+    `          projectId: ${firebaseProjectId}`,
+    ``,
+  ].join('\n');
+
+  const wfRel = '.github/workflows/firebase-hosting-merge.yml';
+  const wfAbs = path.join(targetDir, wfRel);
+  fs.mkdirSync(path.dirname(wfAbs), { recursive: true });
+  fs.writeFileSync(wfAbs, workflowYaml, 'utf8');
+
+  let pushed = false;
+  let pushResult = null;
+  let pushError = null;
+  if (opts.push !== false && githubTools && runCli) {
+    try {
+      pushResult = await githubTools.pushFolderToGitHub(runCli, targetDir, {
+        repoName: path.basename(targetDir),
+        commitMessage: `ci: enable automatic Firebase Hosting deploy for ${hostingSiteId}`,
+      });
+      pushed = Boolean(pushResult?.ok);
+    } catch (err) {
+      pushError = err.message;
+    }
+  }
+
+  const missingBuildSecrets = buildSecrets.filter((k) => !existingSecrets.includes(k));
+  const nextActions = [];
+  if (!secretConfigured) {
+    nextActions.push(
+      `Add the GitHub Actions secret \`${secretName}\` by running \`firebase init hosting:github\` in this repo (or creating a Firebase Service Account JSON key in Google Cloud IAM / Firebase Console > Project Settings > Service accounts and adding it under GitHub repo Settings > Secrets and variables > Actions).`
+    );
+  }
+  if (missingBuildSecrets.length) {
+    nextActions.push(`Add optional build secret(s) in GitHub Actions if needed by your build: ${missingBuildSecrets.join(', ')}.`);
+  }
+  if (!pushed && pushError) {
+    nextActions.push(`Commit and push ${wfRel} to GitHub (auto-push failed: ${pushError}).`);
+  }
+
+  return {
+    ok: true,
+    workflowPath: wfRel,
+    branch,
+    firebaseProjectId,
+    hostingSiteId,
+    hostingUrl: `https://${hostingSiteId}.web.app`,
+    secretName,
+    secretConfigured,
+    missingBuildSecrets,
+    pushed,
+    pushResult,
+    pushError,
+    nextActions,
+  };
+}
+
+/**
+ * End-to-end Antigravity-style "Update & Deploy":
+ * 1. Auto-detects Firebase project & site from .firebaserc / firebase.json (unless overridden)
+ * 2. Syncs with GitHub (pulls latest if behind, or commits & pushes if commitAndPush=true)
+ * 3. Builds & deploys to the project's dedicated Firebase Hosting site
+ * 4. Verifies the live URL responds HTTP 200
+ */
+async function syncAndDeploy(opts) {
+  const {
+    runCli,
+    targetDir,
+    githubTools,
+    pullFirst = true,
+    commitAndPush = false,
+    commitMessage,
+    allowOverwriteExisting = true,
+  } = opts;
+  const cfg = readProjectFirebaseConfig(targetDir);
+  const firebaseProjectId = String(opts.firebaseProjectId || cfg.firebaseProjectId || '').trim();
+  const hostingSiteId = slugify(opts.hostingSiteId || cfg.hostingSiteId || '');
+  if (!firebaseProjectId) {
+    throw Object.assign(
+      new Error('No Firebase Project ID found in .firebaserc. Provide firebaseProjectId to deploy.'),
+      { status: 400 }
+    );
+  }
+  if (!hostingSiteId) {
+    throw Object.assign(
+      new Error('No Firebase Hosting Site ID found in firebase.json. Provide hostingSiteId to deploy.'),
+      { status: 400 }
+    );
+  }
+
+  const steps = [];
+  let gitInfo = null;
+  if (githubTools && fs.existsSync(path.join(targetDir, '.git'))) {
+    gitInfo = await githubTools.getRepoStatusAndPull(runCli, targetDir, { pull: false, fetchRemote: true });
+    if (commitAndPush && (gitInfo.isDirty || gitInfo.ahead > 0)) {
+      const pushed = await githubTools.pushFolderToGitHub(runCli, targetDir, {
+        repoName: path.basename(targetDir),
+        commitMessage: commitMessage || `Update and deploy ${hostingSiteId}`,
+      });
+      steps.push(`Committed & pushed to GitHub (${pushed.branch} @ ${pushed.commit || 'HEAD'})`);
+      gitInfo = await githubTools.getRepoStatusAndPull(runCli, targetDir, { pull: false, fetchRemote: false });
+    } else if (pullFirst && gitInfo.behind > 0) {
+      if (gitInfo.isDirty) {
+        steps.push(`Skipped git pull (${gitInfo.dirtyFiles.length} uncommitted local file(s); deploying local state)`);
+      } else {
+        gitInfo = await githubTools.getRepoStatusAndPull(runCli, targetDir, { pull: true, fetchRemote: false });
+        steps.push(gitInfo.pullOutput || `Pulled latest from origin/${gitInfo.branch}`);
+      }
+    } else {
+      steps.push(
+        `Git ${gitInfo.branch} @ ${gitInfo.localCommit?.hash || 'HEAD'}${gitInfo.isDirty ? ` (${gitInfo.dirtyFiles.length} uncommitted local changes)` : ' (clean)'}`
+      );
+    }
+  }
+
+  const deploy = await deployHosting({
+    runCli,
+    targetDir,
+    firebaseProjectId,
+    hostingSiteId,
+    publicDir: opts.publicDir || '',
+    allowOverwriteExisting,
+  });
+  steps.push(...(deploy.steps || []));
+
+  const liveCheck = await checkLiveUrl(deploy.hostingUrl);
+  steps.push(
+    liveCheck.reachable
+      ? `Verified live URL ${deploy.hostingUrl} (HTTP ${liveCheck.status})`
+      : `Live URL check returned ${liveCheck.status || liveCheck.error || 'unreachable'}`
+  );
+
+  return {
+    ok: true,
+    firebaseProjectId: deploy.firebaseProjectId,
+    hostingSiteId: deploy.hostingSiteId,
+    hostingUrl: deploy.hostingUrl,
+    framework: deploy.framework,
+    publicDir: deploy.publicDir,
+    git: gitInfo,
+    liveCheck,
+    steps,
+  };
+}
+
 module.exports = {
   detectBuildPlan,
+  readProjectFirebaseConfig,
+  checkLiveUrl,
+  getDeploymentStatus,
+  setupGithubAutoDeploy,
+  syncAndDeploy,
   deployHosting,
   deployBackend,
   createProject,

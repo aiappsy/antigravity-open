@@ -64,28 +64,130 @@ async function cloneRepo(runCli, { repo, destParent, folderName }) {
   return { ok: true, alreadyExists: false, path: destDir, name: derivedName, log: r.output.slice(-800) };
 }
 
-async function getRepoStatusAndPull(runCli, targetDir, { pull = false } = {}) {
+function parseCommitLine(stdout) {
+  const line = String(stdout || '').trim().split(/\r?\n/)[0] || '';
+  if (!line || !line.includes('|')) return null;
+  const [hash, date, ...rest] = line.split('|');
+  return { hash: hash.trim(), date: date.trim(), subject: rest.join('|').trim() };
+}
+
+async function getRepoStatusAndPull(runCli, targetDir, { pull = false, fetchRemote = true } = {}) {
   if (!fs.existsSync(path.join(targetDir, '.git'))) {
     return { isGitRepo: false, summary: 'Not a git repository yet. Use github_push to initialize and push.' };
   }
-  const [branchRes, remoteRes, statusRes] = await Promise.all([
+  const [branchRes, remoteRes] = await Promise.all([
     runCli('git rev-parse --abbrev-ref HEAD', targetDir, 10_000),
     runCli('git remote get-url origin', targetDir, 10_000),
-    runCli('git status -sb', targetDir, 10_000),
   ]);
-  const branch = branchRes.stdout || 'main';
-  const remoteUrl = remoteRes.ok ? remoteRes.stdout.replace(/\.git$/, '') : '(no remote)';
+  const branch = (branchRes.stdout || 'main').trim() || 'main';
+  const remoteUrl = remoteRes.ok ? remoteRes.stdout.trim().replace(/\.git$/, '') : '(no remote)';
+
+  let fetchNote = '';
+  if (fetchRemote && remoteRes.ok) {
+    const f = await runCli(`git fetch origin ${safeArg(branch)}`, targetDir, 30_000);
+    if (!f.ok) fetchNote = `Fetch warning: ${f.output.slice(-240)}`;
+  }
+
   let pullOutput = '';
   if (pull && remoteRes.ok) {
     const p = await runCli(`git pull --rebase origin ${safeArg(branch)}`, targetDir, 60_000);
     pullOutput = p.ok ? `Pulled latest from origin/${branch}: ${p.output.slice(-400)}` : `Pull failed: ${p.output.slice(-600)}`;
   }
+
+  const [statusRes, localLogRes, remoteLogRes, aheadBehindRes] = await Promise.all([
+    runCli('git status -sb', targetDir, 10_000),
+    runCli('git log -1 --format="%h|%cI|%s"', targetDir, 10_000),
+    remoteRes.ok
+      ? runCli(`git log -1 origin/${safeArg(branch)} --format="%h|%cI|%s"`, targetDir, 10_000)
+      : Promise.resolve({ ok: false, stdout: '' }),
+    remoteRes.ok
+      ? runCli(`git rev-list --left-right --count HEAD...origin/${safeArg(branch)}`, targetDir, 10_000)
+      : Promise.resolve({ ok: false, stdout: '' }),
+  ]);
+
+  const statusLines = String(statusRes.output || '')
+    .split(/\r?\n/)
+    .map((l) => l.trimEnd())
+    .filter(Boolean);
+  const dirtyFiles = statusLines.filter((l) => !l.startsWith('##')).map((l) => l.trim());
+
+  let ahead = 0;
+  let behind = 0;
+  if (aheadBehindRes.ok && aheadBehindRes.stdout) {
+    const parts = aheadBehindRes.stdout.trim().split(/\s+/);
+    ahead = Number(parts[0]) || 0;
+    behind = Number(parts[1]) || 0;
+  }
+
+  const localCommit = localLogRes.ok ? parseCommitLine(localLogRes.stdout) : null;
+  const remoteCommit = remoteLogRes.ok ? parseCommitLine(remoteLogRes.stdout) : null;
+
   return {
     isGitRepo: true,
     branch,
     remoteUrl,
     status: statusRes.output,
+    localCommit,
+    remoteCommit,
+    ahead,
+    behind,
+    dirtyFiles,
+    isDirty: dirtyFiles.length > 0,
+    fetchNote,
     pullOutput,
+  };
+}
+
+async function getWorkflowStatus(runCli, targetDir) {
+  const wfDir = path.join(targetDir, '.github', 'workflows');
+  const workflowFiles = [];
+  let hasFirebaseAutoDeploy = false;
+
+  if (fs.existsSync(wfDir)) {
+    for (const entry of fs.readdirSync(wfDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !/\.ya?ml$/i.test(entry.name)) continue;
+      const full = path.join(wfDir, entry.name);
+      workflowFiles.push(`.github/workflows/${entry.name}`);
+      try {
+        const text = fs.readFileSync(full, 'utf8');
+        if (/action-hosting-deploy|firebase\s+deploy/i.test(text)) {
+          hasFirebaseAutoDeploy = true;
+        }
+      } catch {
+        /* ignore unreadable workflow */
+      }
+    }
+  }
+
+  const [secretsRes, runsRes] = await Promise.all([
+    runCli('gh secret list', targetDir, 15_000),
+    runCli('gh run list --limit 5 --json databaseId,workflowName,status,conclusion,createdAt,url,headSha', targetDir, 20_000),
+  ]);
+
+  const allSecrets = secretsRes.ok
+    ? String(secretsRes.stdout || '')
+        .split(/\r?\n/)
+        .map((l) => l.trim().split(/\s+/)[0])
+        .filter(Boolean)
+    : [];
+  const firebaseSecrets = allSecrets.filter((s) => /FIREBASE/i.test(s));
+
+  let recentRuns = [];
+  if (runsRes.ok && runsRes.stdout) {
+    try {
+      const parsed = JSON.parse(runsRes.stdout);
+      if (Array.isArray(parsed)) recentRuns = parsed;
+    } catch {
+      recentRuns = [];
+    }
+  }
+
+  return {
+    workflowFiles,
+    hasFirebaseAutoDeploy,
+    firebaseSecrets,
+    allSecrets,
+    recentRuns,
   };
 }
 
@@ -194,6 +296,7 @@ module.exports = {
   listRepos,
   cloneRepo,
   getRepoStatusAndPull,
+  getWorkflowStatus,
   pushFolderToGitHub,
   issuesAndPrs,
 };

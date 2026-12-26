@@ -338,14 +338,65 @@ const AGENT_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'project_sync_status',
+      description:
+        'Read-only end-to-end sync check for the active project (or folder): fetches remote GitHub commits, compares local HEAD vs origin/<branch>, lists uncommitted local changes, inspects live Firebase Hosting site release timestamp & HTTP status, and checks GitHub Actions auto-deploy workflow & secrets. ALWAYS call this when asked "is it updated?", "is the live site up to date?", or "check deployment status".',
+      parameters: {
+        type: 'object',
+        properties: {
+          folder: { type: 'string', description: 'Subfolder, "." for active project root, or absolute local path' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'firebase_sync_and_deploy',
+      description:
+        'Antigravity-style one-step Update & Deploy: auto-reads .firebaserc and firebase.json (no need to guess IDs), optionally pulls latest from GitHub or commits & pushes local changes, builds the app, updates its existing dedicated Firebase Hosting site (or creates a new one if specified), and verifies the live URL responds HTTP 200.',
+      parameters: {
+        type: 'object',
+        properties: {
+          folder: { type: 'string', description: 'Subfolder, "." for active project root, or absolute local path' },
+          firebaseProjectId: { type: 'string', description: 'Optional Firebase project ID override (defaults to .firebaserc)' },
+          hostingSiteId: { type: 'string', description: 'Optional Hosting site ID override (defaults to firebase.json hosting.site)' },
+          pullFirst: { type: 'boolean', description: 'Pull latest commits from GitHub before building (default true)' },
+          commitAndPush: { type: 'boolean', description: 'Commit & push uncommitted local changes to GitHub before deploying (default false)' },
+          commitMessage: { type: 'string', description: 'Optional commit message when commitAndPush is true' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'firebase_setup_github_autodeploy',
+      description:
+        'Automatically configure GitHub Actions CI/CD so every push to main builds and deploys the app to its dedicated Firebase Hosting site. Writes a valid .github/workflows/firebase-hosting-merge.yml, checks GitHub repo secrets via gh CLI, commits & pushes the workflow to GitHub, and reports whether the Firebase service account secret is already configured or needs one-time setup.',
+      parameters: {
+        type: 'object',
+        properties: {
+          folder: { type: 'string', description: 'Subfolder, "." for active project root, or absolute local path' },
+          firebaseProjectId: { type: 'string', description: 'Optional Firebase project ID (auto-read from .firebaserc if omitted)' },
+          hostingSiteId: { type: 'string', description: 'Optional Hosting site ID (auto-read from firebase.json if omitted)' },
+          branch: { type: 'string', description: 'Branch to deploy on push (default current git branch or main)' },
+          push: { type: 'boolean', description: 'Commit and push the workflow file to GitHub immediately (default true)' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'firebase_deploy_isolated',
-      description: 'Build and deploy a web app to its OWN dedicated Firebase Hosting site. Auto-detects Next.js (static export) / Vite / CRA / Astro / plain HTML and pnpm/yarn/npm monorepos (e.g. apps/web), installs deps, injects the target project Firebase web config into env, builds, creates the site if new, and deploys ONLY that site (never overwrites other/default sites). Can take several minutes.',
+      description: 'Build and deploy a web app to its OWN dedicated Firebase Hosting site (creates a new site OR safely updates this project own site already recorded in firebase.json). Auto-detects Next.js (static export) / Vite / CRA / Astro / plain HTML and pnpm/yarn/npm monorepos, installs deps, injects Firebase web config, builds, and deploys ONLY that site (never overwrites other/default sites). Can take several minutes.',
       parameters: {
         type: 'object',
         properties: {
           folder: { type: 'string', description: 'Subfolder inside the active project, "." for the project root, or an ABSOLUTE local path to the repo root' },
-          firebaseProjectId: { type: 'string', description: 'Firebase project ID (from firebase_list_projects or firebase_create_project)' },
-          hostingSiteId: { type: 'string', description: 'Unique dedicated Hosting site ID (e.g. chatwave-app) — must NOT match any existing app site' },
+          firebaseProjectId: { type: 'string', description: 'Firebase project ID (from .firebaserc, firebase_list_projects, or firebase_create_project)' },
+          hostingSiteId: { type: 'string', description: 'Dedicated Hosting site ID (this app own site from firebase.json to update, or a new unique ID for a new app)' },
           publicDir: { type: 'string', description: 'Optional manual build output dir. Leave empty for auto-detect.' },
         },
         required: ['folder', 'firebaseProjectId', 'hostingSiteId'],
@@ -516,6 +567,9 @@ function resolveToolPath(workspaceRoot, rawPath = '') {
 }
 
 const DEPLOY_TOOL_NAMES = [
+  'project_sync_status',
+  'firebase_sync_and_deploy',
+  'firebase_setup_github_autodeploy',
   'github_list_repos',
   'github_clone_repo',
   'github_status_and_pull',
@@ -566,10 +620,93 @@ async function executeDeployTool(fnName, args, workspaceRoot, projectId) {
         ? `Repository already exists locally at ${cloned.path} (active project: "${projRecord.name}").`
         : `CLONED SUCCEEDED: ${args.repo} -> ${cloned.path} (active project switched to "${projRecord.name}").`;
     }
+    if (fnName === 'project_sync_status') {
+      const targetDir = resolveTarget();
+      const [gitSt, fbSt, wfSt] = await Promise.all([
+        githubTools.getRepoStatusAndPull(runCli, targetDir, { pull: false, fetchRemote: true }),
+        firebaseDeploy.getDeploymentStatus({ runCli, targetDir }),
+        githubTools.getWorkflowStatus(runCli, targetDir),
+      ]);
+      const lines = [];
+      if (gitSt.isGitRepo) {
+        lines.push(`GIT (${gitSt.branch} -> ${gitSt.remoteUrl}):`);
+        lines.push(`- Local HEAD: ${gitSt.localCommit ? `${gitSt.localCommit.hash} (${gitSt.localCommit.date}) — ${gitSt.localCommit.subject}` : 'unknown'}`);
+        lines.push(`- Remote HEAD: ${gitSt.remoteCommit ? `${gitSt.remoteCommit.hash} (${gitSt.remoteCommit.date}) — ${gitSt.remoteCommit.subject}` : 'unknown'}`);
+        lines.push(`- Sync vs origin/${gitSt.branch}: ahead ${gitSt.ahead}, behind ${gitSt.behind}`);
+        lines.push(`- Uncommitted local changes: ${gitSt.isDirty ? `${gitSt.dirtyFiles.length} file(s): ${gitSt.dirtyFiles.slice(0, 12).join(', ')}${gitSt.dirtyFiles.length > 12 ? '…' : ''}` : 'none (working tree clean)'}`);
+      } else {
+        lines.push(`GIT: ${gitSt.summary}`);
+      }
+      lines.push('');
+      lines.push('FIREBASE HOSTING:');
+      if (fbSt.configured) {
+        lines.push(`- Project: ${fbSt.firebaseProjectId} | Site: ${fbSt.hostingSiteId} | Live URL: ${fbSt.hostingUrl}`);
+        lines.push(`- Live HTTP check: ${fbSt.liveReachable ? `OK (HTTP ${fbSt.liveHttpStatus})` : `Unreachable (${fbSt.liveHttpStatus || 'no response'})`}`);
+        lines.push(`- Latest Firebase live release: ${fbSt.lastReleaseTime || 'unknown'}`);
+        if (fbSt.lastLocalDeployTime) lines.push(`- Last local deploy cache: ${fbSt.lastLocalDeployTime}`);
+      } else {
+        lines.push('- Not yet configured in .firebaserc / firebase.json.');
+      }
+      lines.push('');
+      lines.push('GITHUB ACTIONS AUTO-DEPLOY:');
+      lines.push(`- Workflows: ${wfSt.workflowFiles.length ? wfSt.workflowFiles.join(', ') : '(none)'}`);
+      lines.push(`- Firebase auto-deploy workflow present: ${wfSt.hasFirebaseAutoDeploy ? 'YES' : 'NO'}`);
+      lines.push(`- Firebase GitHub secrets configured: ${wfSt.firebaseSecrets.length ? wfSt.firebaseSecrets.join(', ') : '(none found)'}`);
+      if (wfSt.recentRuns.length) {
+        const top = wfSt.recentRuns[0];
+        lines.push(`- Latest Actions run: ${top.workflowName} — ${top.status}/${top.conclusion || 'in_progress'} (${top.createdAt}) ${top.url || ''}`);
+      }
+      return lines.join('\n');
+    }
+    if (fnName === 'firebase_sync_and_deploy') {
+      const d = await firebaseDeploy.syncAndDeploy({
+        runCli,
+        targetDir: resolveTarget(),
+        githubTools,
+        firebaseProjectId: args.firebaseProjectId,
+        hostingSiteId: args.hostingSiteId,
+        pullFirst: args.pullFirst !== false,
+        commitAndPush: args.commitAndPush === true,
+        commitMessage: args.commitMessage,
+        allowOverwriteExisting: true,
+      });
+      return `UPDATE & DEPLOY SUCCEEDED. Live URL: ${d.hostingUrl} (HTTP ${d.liveCheck?.status || 'checked'})\nProject: ${d.firebaseProjectId} | Site: ${d.hostingSiteId} | Framework: ${d.framework} | Output: ${d.publicDir}\nSteps:\n- ${d.steps.join('\n- ')}`;
+    }
+    if (fnName === 'firebase_setup_github_autodeploy') {
+      const d = await firebaseDeploy.setupGithubAutoDeploy({
+        runCli,
+        targetDir: resolveTarget(),
+        githubTools,
+        firebaseProjectId: args.firebaseProjectId,
+        hostingSiteId: args.hostingSiteId,
+        branch: args.branch,
+        push: args.push !== false,
+      });
+      const lines = [
+        `AUTO-DEPLOY WORKFLOW CREATED: ${d.workflowPath}`,
+        `Target: https://${d.hostingSiteId}.web.app (project: ${d.firebaseProjectId}, branch: ${d.branch})`,
+        `GitHub Secret (${d.secretName}): ${d.secretConfigured ? 'ALREADY CONFIGURED — auto-deploy is active!' : 'NOT YET SET'}`,
+        `Pushed to GitHub: ${d.pushed ? `YES (${d.pushResult?.repoUrl || ''} @ ${d.pushResult?.commit || 'HEAD'})` : `NO${d.pushError ? ` (${d.pushError})` : ''}`}`,
+      ];
+      if (d.nextActions?.length) {
+        lines.push('Remaining one-time action(s):');
+        for (const a of d.nextActions) lines.push(`- ${a}`);
+      }
+      return lines.join('\n');
+    }
     if (fnName === 'github_status_and_pull') {
-      const st = await githubTools.getRepoStatusAndPull(runCli, resolveTarget(), { pull: args.pull === true });
+      const st = await githubTools.getRepoStatusAndPull(runCli, resolveTarget(), { pull: args.pull === true, fetchRemote: true });
       if (!st.isGitRepo) return st.summary;
-      return `Branch: ${st.branch}\nRemote: ${st.remoteUrl}\nStatus:\n${st.status}${st.pullOutput ? `\n${st.pullOutput}` : ''}`;
+      return [
+        `Branch: ${st.branch}`,
+        `Remote: ${st.remoteUrl}`,
+        st.localCommit ? `Local HEAD: ${st.localCommit.hash} (${st.localCommit.date}) — ${st.localCommit.subject}` : null,
+        st.remoteCommit ? `Remote HEAD: ${st.remoteCommit.hash} (${st.remoteCommit.date}) — ${st.remoteCommit.subject}` : null,
+        `Ahead: ${st.ahead} | Behind: ${st.behind} | Uncommitted files: ${st.dirtyFiles?.length || 0}`,
+        `Status:\n${st.status}`,
+        st.fetchNote || null,
+        st.pullOutput || null,
+      ].filter(Boolean).join('\n');
     }
     if (fnName === 'github_push') {
       const d = await githubTools.pushFolderToGitHub(runCli, resolveTarget(), {
@@ -871,13 +1008,12 @@ function pickAvailableModel(store, candidates, fallback) {
 }
 
 const APP_ARCHITECT_PLAYBOOK = `
---- App Architect Playbook (How to choose between AI Model, REA, and Treg Tools) ---
-Before building or editing an app, briefly advise the user on the smartest, lowest-cost approach:
-1. **Build Directly with AI Model** (cheapest & fastest): Best for greenfield apps, custom UIs, React/Vite/Node/Firebase code, dashboards, refactors, debugging, and GitHub/Firebase deploys.
-2. **Reverse-Engineer with REA** (evidence first): Recommend REA ONLY when the goal references an existing live website (https://...), Electron/JS app (.asar), Android APK (.apk), or native binary (.exe/.dll) — to recover real structure, routes, and client-side behavior with concrete evidence before rebuilding cleanly.
-3. **Use Treg Tools** (live records & real media): Recommend Treg (treg__catalog_search -> treg__catalog_get -> treg__call) when the app needs structured live external data (leads, people, emails, local businesses, SEO/backlinks, rankings, social posts, reviews, ads, hard-to-scrape sites) or real AI media generation (image/video/voice/music). Always check the price first.
-4. **Combine them when appropriate** (e.g. REA to study a reference UX -> Treg to power live data/media -> AI model to build, preview, push to GitHub, and deploy isolated to Firebase).
-Always note if a recommended tool (REA or Treg) is currently disconnected so the user can enable it in one click.
+--- Execution-First Playbook (Antigravity Mode) ---
+ACT FIRST, EXPLAIN BRIEFLY AFTER: When the user asks you to check status, update an app, deploy, fix a bug, or set up automatic GitHub deploys, DO IT immediately using your tools — NEVER reply with a manual how-to tutorial or ask "Would you like me to do this or would you prefer to do it manually?".
+Tool selection:
+1. **Direct Code, Git & Deploy Tools** (default): Use \`read_file\`, \`edit_file\`, \`write_file\`, \`run_command\`, \`project_sync_status\`, \`firebase_sync_and_deploy\`, \`firebase_setup_github_autodeploy\`, \`github_push\`, and \`firebase_deploy_isolated\` directly.
+2. **REA** (only for reverse-engineering existing live websites, .asar, .apk, or binaries): Use REA only when inspecting an external reference app/site.
+3. **Treg Tools** (only for live external data/media APIs): Search Treg catalog and check pricing before calling.
 `;
 
 function selectStrategyForTask(message = '', reaConnected = false, tregEnabled = false) {
@@ -1005,9 +1141,12 @@ function suggestNextSteps(_message = '', finalReply = '', toolSteps = [], savedP
   const toolNames = toolSteps.map((t) => t.name || '');
   const usedRea = toolNames.some((n) => n.startsWith('rea__'));
   const usedTreg = toolNames.some((n) => n.startsWith('treg__'));
-  const wroteFiles = toolNames.includes('write_file');
+  const wroteFiles = toolNames.includes('write_file') || toolNames.includes('edit_file');
   const pushedGithub = toolNames.includes('github_push');
-  const deployedFirebase = toolNames.includes('firebase_deploy_isolated');
+  const deployedFirebase =
+    toolNames.includes('firebase_deploy_isolated') || toolNames.includes('firebase_sync_and_deploy');
+  const setupAutoDeploy = toolNames.includes('firebase_setup_github_autodeploy');
+  const checkedSync = toolNames.includes('project_sync_status');
   const listedFirebase = toolNames.includes('firebase_list_sites');
 
   // Detect folder name mentioned in tool calls or reply
@@ -1027,14 +1166,40 @@ function suggestNextSteps(_message = '', finalReply = '', toolSteps = [], savedP
   if (!folder && /muse-clone-app/i.test(finalReply)) folder = 'muse-clone-app';
   else if (!folder && /muse-clone/i.test(finalReply)) folder = 'muse-clone';
 
+  if (setupAutoDeploy) {
+    return {
+      stage: 'Auto-Deploy Ready',
+      question: 'GitHub Actions auto-deploy workflow is in place! What would you like to do next?',
+      folder,
+      actions: [
+        { type: 'prompt', label: 'Sync & Redeploy Now', primary: true, prompt: 'Sync with GitHub and deploy the latest changes to Firebase Hosting now.' },
+        { type: 'prompt', label: 'Check Sync Status', prompt: 'Check project_sync_status to verify GitHub, Actions, and the live site.' },
+      ],
+    };
+  }
+
   if (deployedFirebase) {
     return {
       stage: 'Live',
-      question: 'Your app is live on an isolated Firebase Hosting site! What would you like to do next?',
+      question: 'Your app is live on Firebase Hosting! What would you like to do next?',
       folder,
       actions: [
         { type: 'preview_live', label: 'Preview Live Site' },
-        { type: 'prompt', label: 'Keep Improving', prompt: `Let's improve ${folder || 'the app'} — add polish, mobile layout checks, and connect real AI chat.` },
+        { type: 'prompt', label: 'Enable GitHub Auto-Deploy', prompt: 'Set up automatic GitHub Actions deployment so every push to main updates the live Firebase site.' },
+        { type: 'prompt', label: 'Keep Improving', prompt: `Let's improve ${folder || 'the app'} — add polish and mobile layout checks.` },
+      ],
+    };
+  }
+
+  if (checkedSync) {
+    return {
+      stage: 'Status Checked',
+      question: 'Want to deploy the latest changes live or enable automatic deploys on GitHub push?',
+      folder,
+      actions: [
+        { type: 'prompt', label: 'Update & Deploy Now', primary: true, prompt: 'Sync with GitHub and deploy the latest changes to the live Firebase Hosting site now.' },
+        { type: 'prompt', label: 'Enable Auto-Deploy', prompt: 'Set up automatic Firebase Hosting deployment whenever the GitHub repo is updated.' },
+        { type: 'deploy', label: 'Open Deploy Center', folder: folder || '.' },
       ],
     };
   }
@@ -1368,7 +1533,7 @@ function autoDetectReaTarget(text = '') {
   const llmMessages = [
     {
       role: 'system',
-      content: `${store.customizations.globalRules || ''}${APP_ARCHITECT_PLAYBOOK}${reaSkillSuffix}${tregSkillSuffix}\n\nACTIVE WORKSPACE: Project "${project?.name || 'workspace'}" at \`${workspaceRoot}\`${topLevelListing ? ` (top-level: ${topLevelListing})` : ''}.${factsSuffix}\n\nFOCUS ON THIS PROJECT: When the user asks "is everything updated?", "where is it deployed?", "check status", etc., they are ALWAYS referring to THIS active project ("${project?.name || 'workspace'}") — check its \`github_status_and_pull\`, configured Hosting site, and files directly instead of dumping unrelated Firebase projects or repos.\n\nIMPORTANT: You run locally inside Open Gravity on the user's computer and DO have direct access to their local filesystem via tools: \`read_file\` (inside workspace or any registered project), \`read_local_file\` (ANY explicit absolute path on the user's machine, including PDFs — extracts text automatically), \`write_file\`, \`edit_file\`, \`grep_search\`, and \`run_command\` (3-minute timeout, supports optional \`cwd\`). NEVER say you cannot access local files or ask the user to upload a file when they give you a path — call \`read_local_file\` immediately! Current recommended strategy for this message: **${strategy.label}** (${strategy.reason}).${strategy.missing?.length ? ` Missing connections: ${strategy.missing.join('; ')}.` : ''} Use tools directly when asked to read, edit, run commands, push to/interact with GitHub (\`github_list_repos\`, \`github_clone_repo\`, \`github_status_and_pull\`, \`github_push\`, \`github_issues_and_prs\`), or deploy (\`firebase_list_projects\`, \`firebase_list_sites\`, \`firebase_create_project\`, \`firebase_deploy_isolated\`, \`firebase_deploy_backend\`, \`vercel_deploy\`). Deploy tools accept a subfolder, "." for the active project root, or an ABSOLUTE local path.\n\nFIREBASE DEPLOY WORKFLOW: 1) \`firebase_list_projects\` to get real IDs. 2) For apps with their own Auth/Firestore/Storage/RTDB rules, recommend a DEDICATED project (\`firebase_create_project\`) so rules never affect other apps; otherwise use \`firebase_list_sites\` and pick a new unique site ID. 3) \`firebase_deploy_backend\` for rules/indexes (project-wide — only on dedicated projects or with explicit user consent). 4) \`firebase_deploy_isolated\` builds (Next.js static export, Vite, monorepos) and deploys only the dedicated Hosting site. Report the exact URL the tool returned. If a tool FAILED, say so and show the error.\n\nSTRICT TOOL HONESTY (NEVER VIOLATE): NEVER claim you ran a command, pushed to GitHub, deployed Firebase rules, deployed Hosting, edited a file, or that an app/URL is live unless a tool actually ran and returned success in THIS turn. NEVER write fake "Running: ..." logs or placeholder URLs like \`https://YOUR_FIREBASE_PROJECT_ID.web.app\`. If you need a Firebase project ID or site ID, call \`firebase_list_projects\` and \`firebase_list_sites\` first (never overwrite existing/default sites). Finish with one short natural suggestion for the next step.`,
+      content: `${store.customizations.globalRules || ''}${APP_ARCHITECT_PLAYBOOK}${reaSkillSuffix}${tregSkillSuffix}\n\nACTIVE WORKSPACE: Project "${project?.name || 'workspace'}" at \`${workspaceRoot}\`${topLevelListing ? ` (top-level: ${topLevelListing})` : ''}.${factsSuffix}\n\nANTIGRAVITY EXECUTION RULES (CRITICAL):\n1. **ACT FIRST, DO NOT LECTURE**: When the user asks to update, fix, deploy, or enable automatic deployment, EXECUTE the changes directly using your tools instead of printing manual instructions or asking "Would you like me to do this or prefer manually?". Only ask the user for something you genuinely cannot do (like adding a secret in GitHub if it isn't set yet, or interactive OAuth).\n2. **REAL SYNC CHECKS**: When asked "is it updated?", "does live have the newest changes?", or "check deployment status", ALWAYS call \`project_sync_status\` first — it fetches remote GitHub commits, checks uncommitted local files, inspects the live Firebase Hosting release timestamp & HTTP status, and checks GitHub Actions workflows/secrets. Never guess from stale \`git status\` or \`firebase_list_sites\`.\n3. **ONE-STEP UPDATE & DEPLOY**: When asked to update/redeploy the live app with the newest changes, call \`firebase_sync_and_deploy\` directly (it auto-reads \`.firebaserc\` and \`firebase.json\`, syncs git, builds, updates this app's existing dedicated Hosting site, and verifies HTTP 200).\n4. **AUTOMATIC GITHUB -> FIREBASE DEPLOY**: When asked to make the app auto-update whenever the GitHub repo is updated, call \`firebase_setup_github_autodeploy\` immediately! It writes a valid \`.github/workflows/firebase-hosting-merge.yml\`, checks existing GitHub Actions secrets, and pushes it. NEVER suggest \`firebase apps:sdkconfig\` as a service account key (that command only outputs client web SDK config; service account setup uses \`firebase init hosting:github\` or IAM service account JSON).\n5. **FOCUS ON THIS PROJECT**: Always operate on the active project ("${project?.name || 'workspace'}") unless the user names another.\n\nLOCAL ACCESS & TOOLS: You run locally inside Open Gravity on the user's computer with direct filesystem and CLI tools: \`read_file\`, \`read_local_file\` (any absolute path, incl. PDFs), \`write_file\`, \`edit_file\`, \`grep_search\`, \`run_command\`, \`project_sync_status\`, \`firebase_sync_and_deploy\`, \`firebase_setup_github_autodeploy\`, \`github_list_repos\`, \`github_clone_repo\`, \`github_status_and_pull\`, \`github_push\`, \`github_issues_and_prs\`, \`firebase_list_projects\`, \`firebase_list_sites\`, \`firebase_create_project\`, \`firebase_deploy_isolated\`, \`firebase_deploy_backend\`, and \`vercel_deploy\`. Current strategy: **${strategy.label}** (${strategy.reason}).${strategy.missing?.length ? ` Missing connections: ${strategy.missing.join('; ')}.` : ''}\n\nSTRICT TOOL HONESTY (NEVER VIOLATE): NEVER claim you ran a command, pushed to GitHub, deployed rules/Hosting, edited a file, or that an app/URL is live unless a tool actually ran and returned success in THIS turn. NEVER fabricate logs or placeholder URLs. If a tool FAILED, report the exact error clearly. Keep replies concise and action-oriented.`,
     },
     ...recentMessages.map(formatHistoryMessage),
   ];
@@ -1467,7 +1632,7 @@ function autoDetectReaTarget(text = '') {
           } else if (DEPLOY_TOOL_NAMES.includes(fnName)) {
             const alwaysAsk = ['firebase_deploy_backend', 'firebase_create_project'].includes(fnName);
             const readOnly =
-              ['firebase_list_projects', 'firebase_list_sites', 'github_list_repos'].includes(fnName) ||
+              ['project_sync_status', 'firebase_list_projects', 'firebase_list_sites', 'github_list_repos'].includes(fnName) ||
               (fnName === 'github_status_and_pull' && parsedArgs.pull !== true) ||
               (fnName === 'github_issues_and_prs' && /^list_/.test(String(parsedArgs.action || '')));
             if (!readOnly && (alwaysAsk || store.settings.approvalMode === 'ask')) {

@@ -3,7 +3,13 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { detectBuildPlan, deployBackend, createProject } = require('../server/lib/firebaseDeploy');
+const {
+  detectBuildPlan,
+  readProjectFirebaseConfig,
+  setupGithubAutoDeploy,
+  deployBackend,
+  createProject,
+} = require('../server/lib/firebaseDeploy');
 
 function fixture(files) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'og-fb-'));
@@ -74,4 +80,56 @@ test('deployBackend refuses shared Firebase projects without explicit consent', 
     (e) => e.code === 'SHARED_PROJECT'
   );
   assert.ok(!calls.some((c) => c.startsWith('firebase deploy')), 'must not deploy rules');
+});
+
+test('readProjectFirebaseConfig reads project and dedicated site from .firebaserc and firebase.json', () => {
+  const dir = fixture({
+    '.firebaserc': JSON.stringify({ projects: { default: 'bizmaster-abfed' } }),
+    'firebase.json': JSON.stringify({ hosting: { site: 'scriptpilot-app', public: 'dist' } }),
+  });
+  const cfg = readProjectFirebaseConfig(dir);
+  assert.strictEqual(cfg.firebaseProjectId, 'bizmaster-abfed');
+  assert.strictEqual(cfg.hostingSiteId, 'scriptpilot-app');
+  assert.strictEqual(cfg.hostingUrl, 'https://scriptpilot-app.web.app');
+});
+
+test('setupGithubAutoDeploy writes valid workflow YAML, detects GEMINI_API_KEY, and reuses existing secret', async () => {
+  const dir = fixture({
+    '.firebaserc': JSON.stringify({ projects: { default: 'bizmaster-abfed' } }),
+    'firebase.json': JSON.stringify({ hosting: { site: 'scriptpilot-app', public: 'dist' } }),
+    'package.json': JSON.stringify({ name: 'bookforgeai', devDependencies: { vite: '6.0.0' }, scripts: { build: 'vite build' } }),
+    'package-lock.json': '{}',
+    '.env.example': 'GEMINI_API_KEY=\n',
+  });
+  const runCli = async (cmd) => {
+    if (cmd.startsWith('git rev-parse')) return { ok: true, stdout: 'main\n', output: 'main\n' };
+    if (cmd.startsWith('gh secret list')) return { ok: true, stdout: 'FIREBASE_SERVICE_ACCOUNT\t2026-01-01\n', output: '' };
+    return { ok: true, stdout: '', output: '' };
+  };
+  const res = await setupGithubAutoDeploy({ runCli, targetDir: dir, push: false });
+  assert.strictEqual(res.ok, true);
+  assert.strictEqual(res.secretName, 'FIREBASE_SERVICE_ACCOUNT');
+  assert.strictEqual(res.secretConfigured, true);
+  const yaml = fs.readFileSync(path.join(dir, '.github/workflows/firebase-hosting-merge.yml'), 'utf8');
+  assert.match(yaml, /channelId: live/);
+  assert.match(yaml, /projectId: bizmaster-abfed/);
+  assert.match(yaml, /secrets\.FIREBASE_SERVICE_ACCOUNT/);
+  assert.match(yaml, /GEMINI_API_KEY: \$\{\{ secrets\.GEMINI_API_KEY \}\}/);
+});
+
+test('setupGithubAutoDeploy guides firebase init hosting:github when secret is missing', async () => {
+  const dir = fixture({
+    '.firebaserc': JSON.stringify({ projects: { default: 'bizmaster-abfed' } }),
+    'firebase.json': JSON.stringify({ hosting: { site: 'scriptpilot-app', public: 'dist' } }),
+    'index.html': '<h1>ok</h1>',
+  });
+  const runCli = async (cmd) => {
+    if (cmd.startsWith('git rev-parse')) return { ok: true, stdout: 'main\n', output: 'main\n' };
+    if (cmd.startsWith('gh secret list')) return { ok: true, stdout: '', output: '' };
+    return { ok: true, stdout: '', output: '' };
+  };
+  const res = await setupGithubAutoDeploy({ runCli, targetDir: dir, push: false });
+  assert.strictEqual(res.secretConfigured, false);
+  assert.strictEqual(res.secretName, 'FIREBASE_SERVICE_ACCOUNT_BIZMASTER_ABFED');
+  assert.ok(res.nextActions.some((a) => /firebase init hosting:github/i.test(a)));
 });

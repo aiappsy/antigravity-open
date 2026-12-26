@@ -199,6 +199,60 @@ function registerDeployRoutes(app, deps) {
     }
   });
 
+  app.get('/api/deploy/sync-status', async (req, res) => {
+    try {
+      const targetDir = resolveDeployTarget(deps, req.query);
+      const [git, firebase, workflow] = await Promise.all([
+        githubTools.getRepoStatusAndPull(runCli, targetDir, { pull: false, fetchRemote: true }),
+        firebaseDeploy.getDeploymentStatus({ runCli, targetDir }),
+        githubTools.getWorkflowStatus(runCli, targetDir),
+      ]);
+      res.json({ ok: true, targetDir, git, firebase, workflow });
+    } catch (err) {
+      res.status(err.status || 500).json({ ok: false, error: err.message });
+    }
+  });
+
+  app.post('/api/deploy/sync-and-deploy', async (req, res) => {
+    try {
+      const targetDir = resolveDeployTarget(deps, req.body);
+      const result = await firebaseDeploy.syncAndDeploy({
+        runCli,
+        targetDir,
+        githubTools,
+        firebaseProjectId: req.body?.firebaseProjectId,
+        hostingSiteId: req.body?.hostingSiteId || req.body?.siteId,
+        publicDir: req.body?.publicDir || '',
+        pullFirst: req.body?.pullFirst !== false,
+        commitAndPush: req.body?.commitAndPush === true,
+        commitMessage: req.body?.commitMessage,
+        allowOverwriteExisting: true,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(err.status || 500).json({ ok: false, code: err.code, error: err.message });
+    }
+  });
+
+  app.post('/api/deploy/github-autodeploy', async (req, res) => {
+    try {
+      const targetDir = resolveDeployTarget(deps, req.body);
+      const result = await firebaseDeploy.setupGithubAutoDeploy({
+        runCli,
+        targetDir,
+        githubTools,
+        firebaseProjectId: req.body?.firebaseProjectId,
+        hostingSiteId: req.body?.hostingSiteId || req.body?.siteId,
+        branch: req.body?.branch,
+        secretName: req.body?.secretName,
+        push: req.body?.push !== false,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(err.status || 500).json({ ok: false, error: err.message });
+    }
+  });
+
   app.post('/api/deploy/firebase/project', async (req, res) => {
     try {
       const result = await firebaseDeploy.createProject({
