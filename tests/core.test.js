@@ -43,7 +43,7 @@ test('selectModelForTask chooses lowest-cost model per stage', () => {
   assert.equal(selectModelForTask('scan and summarize large rea export', mockStore).model, 'google/gemini-2.5-flash-lite');
   assert.equal(selectModelForTask('debug why this crash happens', mockStore).model, 'deepseek/deepseek-r1-0528');
   assert.equal(selectModelForTask('build a new React app and deploy', mockStore).model, 'deepseek/deepseek-chat-v3-0324');
-  assert.equal(selectModelForTask('hello quick question', mockStore).model, 'openai/gpt-4o-mini');
+  assert.equal(selectModelForTask('is everything updated now?', mockStore).model, 'deepseek/deepseek-chat-v3-0324');
 });
 
 test('ReaManager filters tools cleanly by name only', () => {

@@ -989,15 +989,15 @@ function selectModelForTask(message = '', store) {
     };
   }
 
-  // Stage 3: Quick everyday questions / small edits -> GPT-4o mini
+  // Stage 3: Default for workspace questions, checks, and everyday edits -> DeepSeek V3 (reliable tool use, pennies per turn)
   return {
     model: pickAvailableModel(
       store,
-      ['openai/gpt-4o-mini', 'google/gemini-2.5-flash-lite', 'deepseek/deepseek-chat-v3-0324'],
+      ['deepseek/deepseek-chat-v3-0324', 'deepseek/deepseek-chat', 'google/gemini-2.5-flash'],
       'deepseek/deepseek-chat-v3-0324'
     ),
-    stage: 'quick',
-    reason: 'Auto-picked lowest-cost model for quick question / tweak',
+    stage: 'default',
+    reason: 'Auto-picked reliable low-cost coding/agent model',
   };
 }
 
@@ -1143,9 +1143,10 @@ app.post('/api/chat', validateBody(chatSchema), async (req, res) => {
       String(message || '').trim().length <= 32);
 
   const useAutoModel = autoModel !== undefined ? Boolean(autoModel) : store.settings.autoModel !== false;
+  const prevIsWeakModel = /(gpt-4o-mini|flash-lite|mini|haiku-3)/i.test(String(conv?.model || ''));
   let routing = null;
   let activeModel;
-  if (useAutoModel && isContinuation) {
+  if (useAutoModel && isContinuation && !prevIsWeakModel) {
     activeModel = conv.model;
     routing = {
       model: conv.model,
@@ -1292,8 +1293,10 @@ function autoDetectReaTarget(text = '') {
     ...mcpRegistry.getOpenAiToolDefinitions(),
   ];
 
-  // Build compact workspace snapshot so the model always knows what project & files it is in
+  // Build compact workspace snapshot (files + git + Firebase config) so the model immediately knows
+  // which repo and Hosting site the user is working in without guessing or listing unrelated projects.
   let topLevelListing = '';
+  const projectFacts = [];
   try {
     if (fs.existsSync(workspaceRoot)) {
       topLevelListing = fs
@@ -1302,10 +1305,38 @@ function autoDetectReaTarget(text = '') {
         .slice(0, 30)
         .map((e) => (e.isDirectory() ? `${e.name}/` : e.name))
         .join(', ');
+      const fbRcPath = path.join(workspaceRoot, '.firebaserc');
+      if (fs.existsSync(fbRcPath)) {
+        const rc = JSON.parse(fs.readFileSync(fbRcPath, 'utf8'));
+        if (rc?.projects?.default) projectFacts.push(`Firebase Project: ${rc.projects.default}`);
+      }
+      const fbJsonPath = path.join(workspaceRoot, 'firebase.json');
+      if (fs.existsSync(fbJsonPath)) {
+        const fb = JSON.parse(fs.readFileSync(fbJsonPath, 'utf8'));
+        if (fb?.hosting?.site) {
+          projectFacts.push(`Firebase Hosting Site: ${fb.hosting.site} (https://${fb.hosting.site}.web.app)`);
+        }
+        if (fb?.firestore?.database) {
+          projectFacts.push(`Firestore DB: ${fb.firestore.database}`);
+        }
+      }
+      const gitCfgPath = path.join(workspaceRoot, '.git', 'config');
+      if (fs.existsSync(gitCfgPath)) {
+        const gitCfg = fs.readFileSync(gitCfgPath, 'utf8');
+        const m = gitCfg.match(/url\s*=\s*(.+)/i);
+        if (m) projectFacts.push(`Git Remote: ${m[1].trim()}`);
+      }
+      const gitHeadPath = path.join(workspaceRoot, '.git', 'HEAD');
+      if (fs.existsSync(gitHeadPath)) {
+        const head = fs.readFileSync(gitHeadPath, 'utf8').trim();
+        const bm = head.match(/ref:\s*refs\/heads\/(.+)/);
+        if (bm) projectFacts.push(`Git Branch: ${bm[1]}`);
+      }
     }
   } catch {
-    topLevelListing = '';
+    /* ignore snapshot read errors */
   }
+  const factsSuffix = projectFacts.length ? `\nProject config: ${projectFacts.join(' | ')}.` : '';
 
   // Preserve compact tool-execution memory across turns & cap history window to avoid context overflow
   const recentMessages = conv.messages.slice(-24);
@@ -1337,7 +1368,7 @@ function autoDetectReaTarget(text = '') {
   const llmMessages = [
     {
       role: 'system',
-      content: `${store.customizations.globalRules || ''}${APP_ARCHITECT_PLAYBOOK}${reaSkillSuffix}${tregSkillSuffix}\n\nACTIVE WORKSPACE: Project "${project?.name || 'workspace'}" at \`${workspaceRoot}\`${topLevelListing ? ` (top-level: ${topLevelListing})` : ''}.\n\nIMPORTANT: You run locally inside Open Gravity on the user's computer and DO have direct access to their local filesystem via tools: \`read_file\` (inside workspace or any registered project), \`read_local_file\` (ANY explicit absolute path on the user's machine, including PDFs — extracts text automatically), \`write_file\`, \`edit_file\`, \`grep_search\`, and \`run_command\` (3-minute timeout, supports optional \`cwd\`). NEVER say you cannot access local files or ask the user to upload a file when they give you a path — call \`read_local_file\` immediately! Current recommended strategy for this message: **${strategy.label}** (${strategy.reason}).${strategy.missing?.length ? ` Missing connections: ${strategy.missing.join('; ')}.` : ''} Use tools directly when asked to read, edit, run commands, push to/interact with GitHub (\`github_list_repos\`, \`github_clone_repo\`, \`github_status_and_pull\`, \`github_push\`, \`github_issues_and_prs\`), or deploy (\`firebase_list_projects\`, \`firebase_list_sites\`, \`firebase_create_project\`, \`firebase_deploy_isolated\`, \`firebase_deploy_backend\`, \`vercel_deploy\`). Deploy tools accept a subfolder, "." for the active project root, or an ABSOLUTE local path.\n\nFIREBASE DEPLOY WORKFLOW: 1) \`firebase_list_projects\` to get real IDs. 2) For apps with their own Auth/Firestore/Storage/RTDB rules, recommend a DEDICATED project (\`firebase_create_project\`) so rules never affect other apps; otherwise use \`firebase_list_sites\` and pick a new unique site ID. 3) \`firebase_deploy_backend\` for rules/indexes (project-wide — only on dedicated projects or with explicit user consent). 4) \`firebase_deploy_isolated\` builds (Next.js static export, Vite, monorepos) and deploys only the dedicated Hosting site. Report the exact URL the tool returned. If a tool FAILED, say so and show the error.\n\nSTRICT TOOL HONESTY (NEVER VIOLATE): NEVER claim you ran a command, pushed to GitHub, deployed Firebase rules, deployed Hosting, edited a file, or that an app/URL is live unless a tool actually ran and returned success in THIS turn. NEVER write fake "Running: ..." logs or placeholder URLs like \`https://YOUR_FIREBASE_PROJECT_ID.web.app\`. If you need a Firebase project ID or site ID, call \`firebase_list_projects\` and \`firebase_list_sites\` first (never overwrite existing/default sites). Finish with one short natural suggestion for the next step.`,
+      content: `${store.customizations.globalRules || ''}${APP_ARCHITECT_PLAYBOOK}${reaSkillSuffix}${tregSkillSuffix}\n\nACTIVE WORKSPACE: Project "${project?.name || 'workspace'}" at \`${workspaceRoot}\`${topLevelListing ? ` (top-level: ${topLevelListing})` : ''}.${factsSuffix}\n\nFOCUS ON THIS PROJECT: When the user asks "is everything updated?", "where is it deployed?", "check status", etc., they are ALWAYS referring to THIS active project ("${project?.name || 'workspace'}") — check its \`github_status_and_pull\`, configured Hosting site, and files directly instead of dumping unrelated Firebase projects or repos.\n\nIMPORTANT: You run locally inside Open Gravity on the user's computer and DO have direct access to their local filesystem via tools: \`read_file\` (inside workspace or any registered project), \`read_local_file\` (ANY explicit absolute path on the user's machine, including PDFs — extracts text automatically), \`write_file\`, \`edit_file\`, \`grep_search\`, and \`run_command\` (3-minute timeout, supports optional \`cwd\`). NEVER say you cannot access local files or ask the user to upload a file when they give you a path — call \`read_local_file\` immediately! Current recommended strategy for this message: **${strategy.label}** (${strategy.reason}).${strategy.missing?.length ? ` Missing connections: ${strategy.missing.join('; ')}.` : ''} Use tools directly when asked to read, edit, run commands, push to/interact with GitHub (\`github_list_repos\`, \`github_clone_repo\`, \`github_status_and_pull\`, \`github_push\`, \`github_issues_and_prs\`), or deploy (\`firebase_list_projects\`, \`firebase_list_sites\`, \`firebase_create_project\`, \`firebase_deploy_isolated\`, \`firebase_deploy_backend\`, \`vercel_deploy\`). Deploy tools accept a subfolder, "." for the active project root, or an ABSOLUTE local path.\n\nFIREBASE DEPLOY WORKFLOW: 1) \`firebase_list_projects\` to get real IDs. 2) For apps with their own Auth/Firestore/Storage/RTDB rules, recommend a DEDICATED project (\`firebase_create_project\`) so rules never affect other apps; otherwise use \`firebase_list_sites\` and pick a new unique site ID. 3) \`firebase_deploy_backend\` for rules/indexes (project-wide — only on dedicated projects or with explicit user consent). 4) \`firebase_deploy_isolated\` builds (Next.js static export, Vite, monorepos) and deploys only the dedicated Hosting site. Report the exact URL the tool returned. If a tool FAILED, say so and show the error.\n\nSTRICT TOOL HONESTY (NEVER VIOLATE): NEVER claim you ran a command, pushed to GitHub, deployed Firebase rules, deployed Hosting, edited a file, or that an app/URL is live unless a tool actually ran and returned success in THIS turn. NEVER write fake "Running: ..." logs or placeholder URLs like \`https://YOUR_FIREBASE_PROJECT_ID.web.app\`. If you need a Firebase project ID or site ID, call \`firebase_list_projects\` and \`firebase_list_sites\` first (never overwrite existing/default sites). Finish with one short natural suggestion for the next step.`,
     },
     ...recentMessages.map(formatHistoryMessage),
   ];
