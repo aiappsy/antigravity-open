@@ -54,6 +54,8 @@ export default function PreviewPane({
   onUrlChange,
   onClose,
   width = 480,
+  liveUrl = '',
+  projectName = '',
 }) {
   const [draftUrl, setDraftUrl] = useState(url || DEFAULT_PREVIEW_URL);
   const [frameKey, setFrameKey] = useState(0);
@@ -291,6 +293,20 @@ export default function PreviewPane({
 
       {/* Quick switch chips */}
       <div className="px-3 py-1.5 border-b border-neutral-100 bg-white flex items-center gap-1.5 overflow-x-auto text-[11px] shrink-0">
+        {liveUrl && (
+          <button
+            type="button"
+            onClick={() => navigate(liveUrl)}
+            className={`px-2 py-0.5 rounded-md border flex items-center gap-1 shrink-0 transition ${
+              activeUrl === liveUrl
+                ? 'bg-blue-600 text-white border-blue-600'
+                : 'bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100'
+            }`}
+          >
+            <Globe className="w-3 h-3" />
+            {projectName ? `${projectName} (Live)` : 'Live Site'}
+          </button>
+        )}
         <button
           type="button"
           onClick={() => navigate(DEFAULT_PREVIEW_URL)}

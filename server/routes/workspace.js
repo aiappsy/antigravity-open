@@ -113,8 +113,24 @@ function registerWorkspaceRoutes(app, deps) {
   });
 
   app.get('/api/workspace/saved-apps', (req, res) => {
-    const { root } = resolveProjectRoot(req.query.projectId);
-    if (!fs.existsSync(root)) return res.json({ apps: [] });
+    const { project, root } = resolveProjectRoot(req.query.projectId);
+    if (!fs.existsSync(root)) return res.json({ apps: [], liveUrl: null, firebaseSiteId: null });
+    let liveUrl = null;
+    let firebaseSiteId = null;
+    try {
+      const fbPath = path.join(root, 'firebase.json');
+      if (fs.existsSync(fbPath)) {
+        const fb = JSON.parse(fs.readFileSync(fbPath, 'utf8'));
+        const hosting = Array.isArray(fb.hosting) ? fb.hosting[0] : fb.hosting;
+        if (hosting?.site) {
+          firebaseSiteId = String(hosting.site).trim();
+          liveUrl = `https://${firebaseSiteId}.web.app`;
+        }
+      }
+    } catch {
+      /* ignore invalid firebase.json */
+    }
+    const projQuery = project?.id ? `?projectId=${encodeURIComponent(project.id)}` : '';
     const apps = [];
     for (const e of fs.readdirSync(root, { withFileTypes: true })) {
       if (!e.isDirectory() || e.name === 'node_modules' || e.name === '.git') continue;
@@ -134,12 +150,12 @@ function registerWorkspaceRoutes(app, deps) {
           hasReadme,
           fileCount,
           previewUrl: hasIndexHtml
-            ? `/preview/${encodeURIComponent(e.name)}/index.html`
+            ? `/preview/${encodeURIComponent(e.name)}/index.html${projQuery}`
             : null,
         });
       }
     }
-    res.json({ apps });
+    res.json({ apps, liveUrl, firebaseSiteId });
   });
 
   app.get('/api/workspace/checkpoints', async (req, res) => {
@@ -164,7 +180,9 @@ function registerWorkspaceRoutes(app, deps) {
   });
 
   app.get('/preview/:folder/*', (req, res) => {
-    const { root } = resolveProjectRoot(req.query.projectId);
+    const store = readStore();
+    const fallbackProjId = req.query.projectId || store.ui?.activeProjectId;
+    const { root } = resolveProjectRoot(fallbackProjId);
     const rel = path.join(req.params.folder, req.params[0] || 'index.html');
     try {
       const target = safeResolve(root, rel);

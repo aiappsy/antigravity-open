@@ -189,6 +189,7 @@ export default function App() {
   const [previewUrl, setPreviewUrl] = useState('/preview/muse-clone/index.html');
   const [previewWidth, setPreviewWidth] = useState(500);
   const [savedApps, setSavedApps] = useState([]);
+  const [activeProjectLiveUrl, setActiveProjectLiveUrl] = useState('');
   const [deployFolder, setDeployFolder] = useState(null);
   const [tregOpen, setTregOpen] = useState(false);
   const [tregStatus, setTregStatus] = useState(null);
@@ -247,7 +248,7 @@ export default function App() {
     } else {
       persistUiState(projId, undefined);
     }
-    loadSavedApps(projId);
+    loadSavedApps(projId, { autoOpenLive: true });
   };
 
   const selectConversation = (conv) => {
@@ -256,7 +257,7 @@ export default function App() {
     setActiveConvId(conv.id);
     if (nextProj && nextProj !== activeProjectId) {
       setActiveProjectId(nextProj);
-      loadSavedApps(nextProj);
+      loadSavedApps(nextProj, { autoOpenLive: true });
     }
     setErrorBanner('');
     persistUiState(nextProj, conv.id);
@@ -286,12 +287,17 @@ export default function App() {
     await loadState();
   };
 
-  const loadSavedApps = async (projId) => {
+  const loadSavedApps = async (projId, { autoOpenLive = false } = {}) => {
     try {
       const r = await fetch(
         `/api/workspace/saved-apps?projectId=${encodeURIComponent(projId || activeProjectId || '')}`
       ).then((res) => res.json());
       setSavedApps(r.apps || []);
+      const nextLive = r.liveUrl || '';
+      setActiveProjectLiveUrl(nextLive);
+      if (autoOpenLive && nextLive) {
+        openInPreview(nextLive);
+      }
     } catch {}
   };
 
@@ -534,7 +540,7 @@ export default function App() {
         const validProj = (stateRes.projects || []).find((p) => p.id === savedProjId) || stateRes.projects?.[0];
         if (validProj) {
           setActiveProjectId(validProj.id);
-          loadSavedApps(validProj.id);
+          loadSavedApps(validProj.id, { autoOpenLive: true });
         }
         const savedConvId = stateRes.ui?.activeConversationId;
         if (savedConvId && (stateRes.conversations || []).some((c) => c.id === savedConvId)) {
@@ -1550,6 +1556,15 @@ export default function App() {
                     >
                       Open Folder
                     </button>
+                    {activeProjectLiveUrl && (
+                      <button
+                        type="button"
+                        onClick={() => openInPreview(activeProjectLiveUrl)}
+                        className="px-2.5 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-medium text-blue-800"
+                      >
+                        Live Site
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setDeployFolder('.')}
@@ -2201,6 +2216,8 @@ export default function App() {
         onUrlChange={setPreviewUrl}
         onClose={() => setPreviewOpen(false)}
         width={previewWidth}
+        liveUrl={activeProjectLiveUrl}
+        projectName={activeProject.name}
       />
 
       <SettingsModal
