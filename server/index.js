@@ -1179,12 +1179,25 @@ function suggestNextSteps(_message = '', finalReply = '', toolSteps = [], savedP
   }
 
   if (deployedFirebase) {
+    let liveUrl = '';
+    for (const t of toolSteps) {
+      if (['firebase_sync_and_deploy', 'firebase_deploy_isolated', 'vercel_deploy'].includes(t.name || '')) {
+        const m = String(t.result || '').match(/https:\/\/[^\s)"']+\.(?:web\.app|firebaseapp\.com|vercel\.app|run\.app)[^\s)"']*/i);
+        if (m) {
+          liveUrl = m[0].replace(/[.,;]+$/, '');
+          break;
+        }
+      }
+    }
     return {
       stage: 'Live',
-      question: 'Your app is live on Firebase Hosting! What would you like to do next?',
+      question: liveUrl
+        ? `Your app is live at ${liveUrl} — opened in the right pane!`
+        : 'Your app is live on Firebase Hosting! What would you like to do next?',
       folder,
+      liveUrl: liveUrl || undefined,
       actions: [
-        { type: 'preview_live', label: 'Preview Live Site' },
+        { type: 'preview_live', label: 'Preview Live Site', url: liveUrl || undefined, primary: true },
         { type: 'prompt', label: 'Enable GitHub Auto-Deploy', prompt: 'Set up automatic GitHub Actions deployment so every push to main updates the live Firebase site.' },
         { type: 'prompt', label: 'Keep Improving', prompt: `Let's improve ${folder || 'the app'} — add polish and mobile layout checks.` },
       ],

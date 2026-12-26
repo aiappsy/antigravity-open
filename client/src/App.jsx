@@ -1044,6 +1044,17 @@ export default function App() {
                 t.id === evt.id ? { ...t, result: evt.result, status: 'done' } : t
               ),
             }));
+            if (
+              ['firebase_sync_and_deploy', 'firebase_deploy_isolated', 'vercel_deploy'].includes(evt.name) &&
+              !/FAILED/i.test(String(evt.result || ''))
+            ) {
+              const urlMatch = String(evt.result || '').match(
+                /https:\/\/[^\s)"']+\.(?:web\.app|firebaseapp\.com|vercel\.app|run\.app)[^\s)"']*/i
+              );
+              if (urlMatch) {
+                openInPreview(urlMatch[0].replace(/[.,;]+$/, ''));
+              }
+            }
           } else if (evt.type === 'delta') {
             setStreamingMsg((prev) => ({
               ...prev,
@@ -1765,7 +1776,17 @@ export default function App() {
                                       act.folder || m.nextStep.folder || 'muse-clone'
                                     )}/index.html`
                                   );
-                                else if (act.type === 'preview_live') setPreviewOpen(true);
+                                else if (act.type === 'preview_live') {
+                                  const msgUrlMatch = String(m.content || '').match(
+                                    /https:\/\/[^\s)"']+\.(?:web\.app|firebaseapp\.com|vercel\.app|run\.app)[^\s)"']*/i
+                                  );
+                                  const targetUrl =
+                                    act.url ||
+                                    m.nextStep?.liveUrl ||
+                                    (msgUrlMatch ? msgUrlMatch[0].replace(/[.,;]+$/, '') : '');
+                                  if (targetUrl) openInPreview(targetUrl);
+                                  else setPreviewOpen(true);
+                                }
                                 else if (act.type === 'deploy')
                                   setDeployFolder(act.folder || m.nextStep.folder || 'muse-clone-app');
                                 else if (act.type === 'rea') {
