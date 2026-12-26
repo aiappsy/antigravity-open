@@ -48,9 +48,18 @@ async function cloneRepo(runCli, { repo, destParent, folderName }) {
     return { ok: true, alreadyExists: true, path: destDir, name: derivedName, log: 'Folder already exists locally.' };
   }
   fs.mkdirSync(destParent, { recursive: true });
-  const r = await runCli(`gh repo clone ${cleanRepo} "${destDir}"`, destParent, 120_000);
+  let r = await runCli(`gh repo clone ${cleanRepo} "${destDir}"`, destParent, 120_000);
   if (!r.ok) {
-    throw new Error(`Clone failed: ${r.output.slice(-1200)}`);
+    // Fallback to plain `git clone` (works for public repos even without `gh` CLI auth, e.g. Cloud Run)
+    const gitUrl = /^https?:\/\//i.test(cleanRepo)
+      ? cleanRepo
+      : `https://github.com/${cleanRepo.replace(/^\/+/, '')}.git`;
+    const fallback = await runCli(`git clone "${gitUrl}" "${destDir}"`, destParent, 120_000);
+    if (fallback.ok) {
+      r = fallback;
+    } else {
+      throw new Error(`Clone failed: ${fallback.output.slice(-1200) || r.output.slice(-1200)}`);
+    }
   }
   return { ok: true, alreadyExists: false, path: destDir, name: derivedName, log: r.output.slice(-800) };
 }

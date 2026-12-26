@@ -1186,14 +1186,21 @@ app.post('/api/chat', validateBody(chatSchema), async (req, res) => {
   };
   writeStore(store);
 
-  // Set up SSE
+  // Set up SSE with 10s keepalive heartbeats so Cloud Run / proxies never drop long tool turns
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (typeof res.flushHeaders === 'function') res.flushHeaders();
 
   const sendEvent = (type, payload) => {
-    res.write(`data: ${JSON.stringify({ type, ...payload })}\n\n`);
+    if (!res.writableEnded) {
+      res.write(`data: ${JSON.stringify({ type, ...payload })}\n\n`);
+    }
   };
+  const sseHeartbeat = setInterval(() => {
+    if (!res.writableEnded) res.write(': keepalive\n\n');
+  }, 10_000);
 
   // If the client disconnects mid-request, deny anything still awaiting approval
   // so no command runs for a user who is no longer there.
@@ -1624,6 +1631,7 @@ function autoDetectReaTarget(text = '') {
     }
     sendEvent('error', { message: err.message });
   } finally {
+    clearInterval(sseHeartbeat);
     res.end();
   }
 });

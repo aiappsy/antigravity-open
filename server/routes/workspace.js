@@ -84,7 +84,20 @@ function registerWorkspaceRoutes(app, deps) {
       const buffer = Buffer.from(req.body.contentBase64, 'base64');
       fs.writeFileSync(target, buffer);
       const ext = path.extname(safeName).toLowerCase();
-      const extractedText = await readLocalFileWithPdfSupport(target, 16_000);
+      let extractedText;
+      if (ext === '.patch' || ext === '.diff') {
+        const rawPatch = buffer.toString('utf8');
+        const files = [...rawPatch.matchAll(/^diff --git a\/(.+?) b\/(.+)$/gm)].map((m) => m[2]);
+        const lineCount = rawPatch.split(/\r?\n/).length;
+        extractedText = [
+          `Git patch file (${lineCount} lines, ${files.length} file(s)):`,
+          files.length ? files.slice(0, 40).map((f) => `- ${f}`).join('\n') : '(standard unified diff)',
+          '',
+          `IMPORTANT: Apply this patch directly using \`run_command\` with \`git apply --check "${target}"\` and \`git apply "${target}"\` (do NOT rewrite files manually).`,
+        ].join('\n');
+      } else {
+        extractedText = await readLocalFileWithPdfSupport(target, 16_000);
+      }
       res.json({
         ok: true,
         filename: rawName,

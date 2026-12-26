@@ -646,8 +646,9 @@ export default function App() {
   useEffect(() => {
     let interval;
     const boot = async () => {
+      let authRes = null;
       try {
-        const authRes = await fetch('/api/auth/status').then((r) => r.json());
+        authRes = await fetch('/api/auth/status').then((r) => r.json());
         if (authRes?.required && !authRes?.authenticated) {
           setCloudAuth({ checked: true, required: true, authenticated: false });
           return;
@@ -656,13 +657,16 @@ export default function App() {
       } catch {
         setCloudAuth({ checked: true, required: false, authenticated: true });
       }
+      const isCloudMode = authRes?.mode === 'cloudrun';
       loadState();
-      checkOpenHands();
+      if (!isCloudMode) checkOpenHands();
       loadReaStatus();
       loadTregStatus();
       loadPluginsSummary();
       loadSavedApps();
-      interval = setInterval(checkOpenHands, 15000);
+      if (!isCloudMode) {
+        interval = setInterval(checkOpenHands, 15000);
+      }
     };
     boot();
     return () => {
@@ -874,14 +878,14 @@ export default function App() {
 
     if (!appState?.settings?.hasApiKey) {
       setSettingsOpen(true);
-      setErrorBanner('Legg inn din OpenRouter API-nøkkel i Settings for å starte.');
+      setErrorBanner('Add your OpenRouter API key in Settings to start.');
       return;
     }
 
     // If user selected OpenHands engine, check if OpenHands is running
     if (engine === 'openhands' && !openHandsStatus.online) {
       setErrorBanner(
-        'OpenHands-motoren kjører ikke på localhost:3000 ennå. Start Docker Desktop + start-openhands.ps1, eller bytt til "OpenRouter Direct" øverst for å bruke agenten med én gang!'
+        'OpenHands engine is not running on localhost:3000. Start Docker Desktop + start-openhands.ps1, or switch to "OpenRouter Direct" at the top.'
       );
       return;
     }
